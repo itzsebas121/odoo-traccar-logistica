@@ -16,7 +16,8 @@ async def test_ranking_clientes_calcula_participacion_y_filtra_estado(odoo):
                                     'participacion_pct': 75.0, 'ultima_compra': '2026-11-01 10:00:00'}
     dominio = odoo.llamadas[0][2]
     assert ('state', 'in', ['sale', 'done']) in dominio
-    assert ('date_order', '>=', '2026-10-01 00:00:00') in dominio
+    # Fecha local de Ecuador (UTC-5) → UTC, como guarda Odoo.
+    assert ('date_order', '>=', '2026-10-01 05:00:00') in dominio
 
 
 async def test_parametros_invalidos_vuelven_como_error_sin_consultar(odoo):

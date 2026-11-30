@@ -6,10 +6,21 @@ import {
 } from '@/components/ui/chart'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { OperacionTablero } from '@/lib/api'
+import { cn } from '@/lib/utils'
 
 import { Kpi, Panel, SinDatos, VerDatos } from './comun'
 import { fmt } from './datos'
 import { Fila } from './resumen'
+
+/** Desvío con signo; en color de alerta cuando pasa el umbral. */
+function Desvio({ v, umbral }: { v: number | null; umbral: number }) {
+  if (v == null) return <span className="text-muted-foreground">—</span>
+  return (
+    <span className={cn(Math.abs(v) >= umbral && 'font-medium text-[var(--estado-critico)]')}>
+      {v > 0 ? '+' : v < 0 ? '−' : ''}{fmt.pct(Math.abs(v))}
+    </span>
+  )
+}
 
 // Resultado de una entrega: colores de estado, siempre con su nombre en la leyenda y el tooltip.
 const RESULTADO: ChartConfig = {
@@ -104,6 +115,84 @@ export function Operacion({ datos }: { datos: OperacionTablero }) {
           )}
         </Panel>
       </div>
+
+      <Panel titulo="Desempeño por conductor"
+             descripcion="Entregas del periodo por conductor. El desvío es el promedio, en valor absoluto, de cuánto se apartaron sus rutas del plan.">
+        {datos.desempeno_conductores.length === 0 ? <SinDatos>Sin entregas en el periodo.</SinDatos> : (
+          <div className="max-h-96 overflow-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Conductor</TableHead>
+                  <TableHead className="text-right">Entregas</TableHead>
+                  <TableHead className="text-right">Entregado</TableHead>
+                  <TableHead className="text-right">No entregadas</TableHead>
+                  <TableHead className="text-right">A tiempo</TableHead>
+                  <TableHead className="text-right">Con reintento</TableHead>
+                  <TableHead className="text-right">Rutas</TableHead>
+                  <TableHead className="text-right">Desvío km</TableHead>
+                  <TableHead className="text-right">Desvío tiempo</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {datos.desempeno_conductores.map((c) => (
+                  <TableRow key={c.conductor}>
+                    <TableCell className="font-medium">{c.conductor}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.entero(c.entregas)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.pct(c.pct_entregado)}</TableCell>
+                    <TableCell className={cn('text-right tabular-nums', c.no_entregadas > 0 && 'text-[var(--estado-critico)]')}>
+                      {fmt.entero(c.no_entregadas)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.pct(c.pct_a_tiempo)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.entero(c.con_reintento)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.entero(c.rutas)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{c.desvio_km_pct == null ? <span className="text-muted-foreground">sin GPS</span> : fmt.pct(c.desvio_km_pct)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.pct(c.desvio_min_pct)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </Panel>
+
+      <Panel titulo="Rutas que se apartan del plan"
+             descripcion={`Rutas cuyo recorrido o duración real difiere ${datos.umbral_desvio_pct} % o más de lo planificado.`}>
+        {datos.rutas_desviadas.length === 0 ? (
+          <SinDatos>Ninguna ruta se apartó {datos.umbral_desvio_pct} % o más del plan en el periodo.</SinDatos>
+        ) : (
+          <div className="max-h-96 overflow-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Ruta</TableHead>
+                  <TableHead>Día</TableHead>
+                  <TableHead>Conductor</TableHead>
+                  <TableHead className="text-right">Km plan / real</TableHead>
+                  <TableHead className="text-right">Desvío km</TableHead>
+                  <TableHead className="text-right">Min plan / real</TableHead>
+                  <TableHead className="text-right">Desvío tiempo</TableHead>
+                  <TableHead className="text-right">Paradas fallidas</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {datos.rutas_desviadas.map((r) => (
+                  <TableRow key={r.codigo}>
+                    <TableCell className="font-mono">{r.codigo}</TableCell>
+                    <TableCell>{fmt.dia(r.fecha)}</TableCell>
+                    <TableCell>{r.conductor ?? '—'}{r.placa ? <span className="text-muted-foreground"> · {r.placa}</span> : null}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.decimal(r.km_planificado)} / {fmt.decimal(r.km_real)}</TableCell>
+                    <TableCell className="text-right tabular-nums"><Desvio v={r.desviacion_km_pct} umbral={datos.umbral_desvio_pct} /></TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.entero(r.min_planificado)} / {fmt.entero(r.min_real)}</TableCell>
+                    <TableCell className="text-right tabular-nums"><Desvio v={r.desviacion_min_pct} umbral={datos.umbral_desvio_pct} /></TableCell>
+                    <TableCell className="text-right tabular-nums">{fmt.entero(r.paradas_fallidas)} de {fmt.entero(r.paradas_total)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </Panel>
 
       <Panel titulo="Rutas: plan y real">
         {datos.rutas.length === 0 ? <SinDatos>Sin rutas planificadas en el periodo.</SinDatos> : (

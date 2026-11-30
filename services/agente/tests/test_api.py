@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.conversaciones import Almacen
 
 from .conftest import IAFalsa, OdooFalso, bloque_texto, mensaje
 
@@ -11,7 +12,7 @@ CSRF = {'X-Agente': '1'}
 @pytest.fixture
 def cliente(monkeypatch):
     monkeypatch.setattr(main, 'odoo', OdooFalso())
-    monkeypatch.setattr(main, 'almacen', main.Almacen())
+    monkeypatch.setattr(main, 'almacen', Almacen())
     monkeypatch.setattr(main, 'limite_login', main.Limitador(100, 60))
     return TestClient(main.app)
 

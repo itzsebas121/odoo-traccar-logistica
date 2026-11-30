@@ -74,6 +74,24 @@ RESPUESTAS = {
                          'min_real': 35.0, 'desviacion_min_pct': 16.7, 'paradas_total': 5, 'pct_entregado': 80.0}],
     'operacion_plan_total': [{'rutas': 3, 'km_plan': 30.0, 'km_real': 31.0, 'rutas_con_gps': 2}],
     'operacion_conductores': [{'conductor': 'Carlos', 'rutas': 3, 'km_plan': 30.0, 'km_real': 31.0}],
+    'resumen_anterior': [{'importe': 400.0, 'pedidos': 16, 'unidades': 40.0}],
+    'operacion_desempeno': [
+        {'conductor': 'Luis', 'entregas': 3, 'entregadas': 1, 'no_entregadas': 2, 'a_tiempo': 1, 'con_plan': 2,
+         'con_reintento': 1},
+        {'conductor': 'Carlos', 'entregas': 7, 'entregadas': 6, 'no_entregadas': 0, 'a_tiempo': 5, 'con_plan': 5,
+         'con_reintento': 0}],
+    'operacion_desempeno_rutas': [{'conductor': 'Carlos', 'rutas': 3, 'desvio_km_pct': 12.345, 'desvio_min_pct': None}],
+    'operacion_rutas_desviadas': [{'codigo': 'R1', 'fecha': '2026-11-15', 'conductor': 'Carlos', 'placa': 'ABC',
+                                   'km_planificado': 10.0, 'km_real': 11.0, 'desviacion_km_pct': 10.0,
+                                   'min_planificado': 30.0, 'min_real': 35.0, 'desviacion_min_pct': 16.7,
+                                   'paradas_total': 5, 'paradas_fallidas': 1}],
+    'clientes_kpi': [{'activos': 8, 'nuevos': 2, 'recurrentes': 3, 'importe': 400.0, 'activos_previo': 10,
+                      'inactivos': 4}],
+    'clientes_top': [{'cliente': 'Tienda Ana', 'zona': 'centro', 'pedidos': 2, 'importe': 120.0, 'ticket': 60.0,
+                      'ultima_compra': '2026-11-14', 'nuevo': True}],
+    'clientes_inactivos': [{'cliente': 'Bodega Luis', 'zona': None, 'pedidos': 5, 'importe': 300.0,
+                            'ultima_compra': '2026-09-30', 'dias_sin_comprar': 47}],
+    'clientes_semanas': [{'semana': '2026-11-09', 'activos': 6, 'nuevos': 1}],
 }
 
 
@@ -94,7 +112,7 @@ def cliente(monkeypatch, dwh_falso):
     return c
 
 
-SECCIONES = ['resumen', 'demanda', 'pronostico', 'pronostico_detalle', 'operacion', 'opciones']
+SECCIONES = ['resumen', 'clientes', 'demanda', 'pronostico', 'pronostico_detalle', 'operacion', 'opciones']
 
 
 @pytest.mark.parametrize('seccion', SECCIONES)
@@ -116,6 +134,41 @@ def test_resumen(cliente):
     # el pronóstico de todo el negocio se ve desde el resumen
     assert [p['tipo'] for p in j['pronostico_total']] == ['backtest', 'pronostico']
     assert j['pronostico_total'][1]['real'] is None
+
+
+def test_resumen_compara_con_el_periodo_anterior_del_mismo_largo(cliente, dwh_falso):
+    j = cliente.get('/api/tablero/resumen', params={'desde': '2026-11-01', 'hasta': '2026-11-10'}).json()
+    previo = next(p for n, p in dwh_falso.llamadas if n == 'resumen_anterior')
+    assert str(previo['desde']) == '2026-10-22' and str(previo['hasta']) == '2026-10-31'   # los 10 días anteriores
+    assert j['periodo_anterior'] == {'desde': '2026-10-22', 'hasta': '2026-10-31', 'importe': 400.0, 'pedidos': 16,
+                                     'unidades': 40.0, 'ticket': 25.0}
+    k = j['kpi']
+    assert k['variacion_importe'] == 50.0 and k['variacion_pedidos'] == 25.0
+    assert k['variacion_unidades'] == 25.0 and k['variacion_ticket'] == 20.0
+
+
+def test_resumen_sin_periodo_anterior_no_inventa_variacion(monkeypatch, cliente):
+    monkeypatch.setattr(main, 'dwh', DwhFalso(dict(RESPUESTAS, resumen_anterior=[])))
+    k = cliente.get('/api/tablero/resumen').json()['kpi']
+    assert k['variacion_importe'] is None and k['variacion_pedidos'] is None and k['variacion_ticket'] is None
+
+
+def test_clientes(cliente, dwh_falso):
+    j = cliente.get('/api/tablero/clientes', params={'desde': '2026-11-01', 'hasta': '2026-11-16'}).json()
+    assert j['kpi'] == {'activos': 8, 'nuevos': 2, 'recurrentes': 3, 'pct_recurrentes': 37.5,
+                        'importe_por_cliente': 50.0, 'inactivos': 4, 'variacion_activos': -20.0}
+    assert j['top'][0]['cliente'] == 'Tienda Ana' and j['top'][0]['zona'] == 'Centro'    # nombre, no código
+    assert j['inactivos'][0]['zona'] is None and j['inactivos'][0]['dias_sin_comprar'] == 47
+    assert j['semanas'] == [{'semana': '2026-11-09', 'activos': 6, 'nuevos': 1}] and j['dias_inactivo'] == 90
+    p = next(p for n, p in dwh_falso.llamadas if n == 'clientes_kpi')
+    assert str(p['desde_previo']) == '2026-10-16' and str(p['desde_inactivo']) == '2026-08-03'
+
+
+def test_clientes_sin_compras(monkeypatch, cliente):
+    monkeypatch.setattr(main, 'dwh', DwhFalso({'ultimo_dia': [{'ultimo': '2026-11-16'}]}))
+    j = cliente.get('/api/tablero/clientes').json()
+    assert j['kpi']['activos'] == 0 and j['kpi']['importe_por_cliente'] is None
+    assert j['kpi']['variacion_activos'] is None and j['top'] == [] and j['semanas'] == []
 
 
 def test_opciones_de_los_filtros(cliente):
@@ -144,6 +197,7 @@ def test_filtros_llegan_a_la_consulta(cliente, dwh_falso):
     ('pronostico', {'zona': 'centro', 'categoria': 'Granos'}),
     ('pronostico_detalle', {'zona': 'centro', 'categoria': 'Granos'}),
     ('operacion', {'zona': 'centro', 'conductor': 'Carlos'}),
+    ('clientes', {'zona': 'centro'}),
 ])
 def test_zona_categoria_y_conductor_llegan_a_todas_las_consultas(cliente, dwh_falso, seccion, extra):
     assert cliente.get('/api/tablero/' + seccion, params=extra).status_code == 200
@@ -235,6 +289,13 @@ def test_operacion(cliente):
     assert j['kpi']['pct_a_tiempo'] == pytest.approx(85.7) and j['kpi']['pct_vinculadas_gps'] == pytest.approx(66.7)
     assert j['rutas'][0]['codigo'] == 'R1'
     assert j['conductores'] == [{'conductor': 'Carlos', 'rutas': 3, 'km_plan': 30.0, 'km_real': 31.0}]
+    # desempeño: ordenado por entregas; % entregado sobre las cerradas; sin rutas medidas, desvío None
+    carlos, luis = j['desempeno_conductores']
+    assert carlos == {'conductor': 'Carlos', 'entregas': 7, 'entregadas': 6, 'no_entregadas': 0,
+                      'pct_entregado': 100.0, 'pct_a_tiempo': 100.0, 'con_reintento': 0, 'rutas': 3,
+                      'desvio_km_pct': 12.3, 'desvio_min_pct': None}
+    assert luis['pct_entregado'] == pytest.approx(33.3) and luis['rutas'] == 0 and luis['desvio_km_pct'] is None
+    assert j['rutas_desviadas'][0]['paradas_fallidas'] == 1 and j['umbral_desvio_pct'] == 15
     assert cliente.get('/api/tablero/etl').status_code == 404              # la calidad del ETL ya no está en el tablero
 
 
@@ -330,6 +391,14 @@ def test_consultas_reales_de_todas_las_secciones(dwh_real):
     assert {x['tipo'] for x in det['serie']} >= {'backtest', 'pronostico'}
     o = tablero.operacion(dwh_real, f)
     assert o['kpi']['entregas'] >= 0
+    assert sum(c['entregas'] for c in o['desempeno_conductores']) <= o['kpi']['entregas']
+    assert all(max(abs(x['desviacion_km_pct'] or 0), abs(x['desviacion_min_pct'] or 0)) >= o['umbral_desvio_pct']
+               for x in o['rutas_desviadas'])
+    c = tablero.clientes(dwh_real, f)
+    assert c['kpi']['activos'] > 0 and c['top'] and c['semanas']
+    assert c['kpi']['nuevos'] <= c['kpi']['activos'] and c['kpi']['recurrentes'] <= c['kpi']['activos']
+    assert all(x['dias_sin_comprar'] > 0 for x in c['inactivos'])
+    assert 'periodo_anterior' in r and 'variacion_importe' in r['kpi']
     simulado = tablero.operacion(dwh_real, tablero.Filtros(procedencia='SIMULADO'))
     real = tablero.operacion(dwh_real, tablero.Filtros(procedencia='REAL'))
     assert simulado['kpi']['entregas'] + real['kpi']['entregas'] == o['kpi']['entregas']

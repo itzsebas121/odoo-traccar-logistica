@@ -3,10 +3,11 @@ import { FlaskIcon } from '@phosphor-icons/react'
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  apiTablero, urlTablero, type DemandaTablero, type FiltrosTablero, type OperacionTablero, type PronosticoTablero,
+  apiTablero, urlTablero, type ClientesTablero, type DemandaTablero, type FiltrosTablero, type OperacionTablero, type PronosticoTablero,
   type ResumenTablero,
 } from '@/lib/api'
 
+import { Clientes } from './clientes'
 import { Cargando, ErrorSeccion } from './comun'
 import { FILTROS_DE, fmt, useSeccion, type Pestana, type Periodo } from './datos'
 import { Demanda } from './demanda'
@@ -16,12 +17,15 @@ import { Pronostico } from './pronostico'
 import { Resumen } from './resumen'
 
 const PESTANAS: Record<Pestana, string> = {
-  resumen: 'Resumen', demanda: 'Demanda', pronostico: 'Pronóstico', operacion: 'Operación',
+  resumen: 'Resumen', clientes: 'Clientes', demanda: 'Demanda', pronostico: 'Pronóstico', operacion: 'Operación',
 }
+
+/** Sin filtros el servidor usa los 30 días que terminan en el último día con ventas. */
+const PERIODO_INICIAL: Periodo = '30'
 
 export default function PanelTablero({ alSesionCaducada }: { alSesionCaducada: () => void }) {
   const [filtros, setFiltros] = useState<FiltrosTablero>({})
-  const [periodo, setPeriodo] = useState<Periodo>('30')
+  const [periodo, setPeriodo] = useState<Periodo>(PERIODO_INICIAL)
   const [pestana, setPestana] = useState<Pestana>('resumen')
   const [vuelta, setVuelta] = useState(0)
 
@@ -35,6 +39,8 @@ export default function PanelTablero({ alSesionCaducada }: { alSesionCaducada: (
   const vista = { ...filtros, desde: filtros.desde ?? rango?.desde, hasta: filtros.hasta ?? rango?.hasta }
 
   const activos = FILTROS_DE[pestana].filter((k) => filtros[k])
+  // Algo distinto de lo inicial (fechas, tipo de datos o cualquier dimensión, aunque sea de otra pestaña).
+  const cambiados = periodo !== PERIODO_INICIAL || Object.values(filtros).some(Boolean)
   const nombreZona = (c: string) => opciones.datos?.zonas.find((z) => z.codigo === c)?.nombre ?? c
   const etiquetas = [
     filtros.procedencia === 'REAL' ? 'solo datos reales' : filtros.procedencia === 'SIMULADO' ? 'solo demostración' : null,
@@ -60,9 +66,9 @@ export default function PanelTablero({ alSesionCaducada }: { alSesionCaducada: (
 
       <div className="sticky top-0 z-20 border-y bg-background/90 px-4 py-3 backdrop-blur md:px-8">
         <Filtros pestana={pestana} filtros={vista} periodo={periodo} ultimoDia={ultimoDia} hayDemo={hayDemo}
-                 opciones={opciones.datos} hayFiltros={activos.length > 0} cargando={resumen.cargando}
+                 opciones={opciones.datos} hayFiltros={cambiados} cargando={resumen.cargando}
                  alRecargar={() => setVuelta((v) => v + 1)}
-                 alLimpiar={() => setFiltros((f) => ({ ...f, zona: undefined, categoria: undefined, conductor: undefined }))}
+                 alLimpiar={() => { setFiltros({}); setPeriodo(PERIODO_INICIAL) }}
                  alCambiar={(f, p) => { setFiltros(f); setPeriodo(p) }} />
       </div>
 
@@ -86,6 +92,9 @@ export default function PanelTablero({ alSesionCaducada }: { alSesionCaducada: (
             {resumen.error ? <ErrorSeccion mensaje={resumen.error} />
               : resumen.datos ? <Resumen datos={resumen.datos} alVerPronostico={() => setPestana('pronostico')} />
               : <Cargando />}
+          </TabsContent>
+          <TabsContent value="clientes" className="mt-4">
+            {pestana === 'clientes' && <SeccionClientes filtros={filtros} vuelta={vuelta} alSesionCaducada={alSesionCaducada} />}
           </TabsContent>
           <TabsContent value="demanda" className="mt-4">
             {pestana === 'demanda' && <SeccionDemanda filtros={filtros} vuelta={vuelta} alSesionCaducada={alSesionCaducada} />}
@@ -119,6 +128,12 @@ function SeccionPronostico({ filtros, vuelta, alSesionCaducada }: Props) {
   return s.error ? <ErrorSeccion mensaje={s.error} />
     : s.datos ? <Pronostico key={url} datos={s.datos} filtros={filtros} vuelta={vuelta} alSesionCaducada={alSesionCaducada} />
     : <Cargando alto="h-96" />
+}
+
+function SeccionClientes({ filtros, vuelta, alSesionCaducada }: Props) {
+  const url = urlTablero('clientes', filtros)
+  const s = useSeccion(() => apiTablero.obtener<ClientesTablero>(url), [url, vuelta], alSesionCaducada)
+  return s.error ? <ErrorSeccion mensaje={s.error} /> : s.datos ? <Clientes datos={s.datos} /> : <Cargando />
 }
 
 function SeccionOperacion({ filtros, vuelta, alSesionCaducada }: Props) {

@@ -81,11 +81,12 @@ export function rangoDePeriodo(periodo: keyof typeof PERIODOS, ultimoDia: string
 
 
 // ------------------------------------------------------------------ pestañas y filtros
-export type Pestana = 'resumen' | 'demanda' | 'pronostico' | 'operacion'
+export type Pestana = 'resumen' | 'clientes' | 'demanda' | 'pronostico' | 'operacion'
 
 /** Qué filtros de dimensión sirven en cada pestaña: ventas y pronóstico, zona y categoría; operación, zona y conductor. */
 export const FILTROS_DE: Record<Pestana, ('zona' | 'categoria' | 'conductor')[]> = {
   resumen: ['zona', 'categoria'],
+  clientes: ['zona'],
   demanda: ['zona', 'categoria'],
   pronostico: ['zona', 'categoria'],
   operacion: ['zona', 'conductor'],

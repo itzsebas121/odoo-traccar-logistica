@@ -17,6 +17,7 @@ class Config:
     odoo_db: str
     odoo_user: str
     odoo_password: str
+    odoo_respaldo: tuple  # (usuario, clave) de reserva si la cuenta de solo lectura no inicia sesión
     grupo_admin: str
     # OpenAI (GPT)
     modelo: str
@@ -34,17 +35,26 @@ def cargar():
     if len(secreto) < 32:
         raise RuntimeError('AGENTE_SESSION_SECRET falta o es corta (minimo 32 caracteres): '
                            'genere una con `openssl rand -hex 32`.')
-    clave_odoo = (os.environ.get('ODOO_PASSWORD') or os.environ.get('ODOO_ADMIN_PASSWORD') or '').strip()
+    # Cuenta de servicio: la de solo lectura del asistente si está configurada (odoo-init la crea); si no, la de
+    # siempre (ODOO_USER, normalmente admin).
+    clave_lectura = (os.environ.get('AGENTE_ODOO_PASSWORD') or '').strip()
+    respaldo = (os.environ.get('ODOO_USER') or 'admin',
+                (os.environ.get('ODOO_PASSWORD') or os.environ.get('ODOO_ADMIN_PASSWORD') or '').strip())
+    if clave_lectura:
+        usuario_odoo, clave_odoo = os.environ.get('AGENTE_ODOO_USER') or 'asistente.lectura', clave_lectura
+    else:
+        usuario_odoo, clave_odoo = respaldo
     return Config(
         odoo_url=(os.environ.get('ODOO_URL') or 'http://odoo:8069').rstrip('/'),
         odoo_db=os.environ.get('ODOO_DB') or 'logistica_dev',
-        odoo_user=os.environ.get('ODOO_USER') or 'admin',
+        odoo_user=usuario_odoo,
         odoo_password=clave_odoo,
+        odoo_respaldo=respaldo,
         grupo_admin=os.environ.get('AGENTE_GRUPO_ADMIN') or 'base.group_system',
         modelo=os.environ.get('AGENTE_MODELO') or 'gpt-6.1-sol',
         # none | minimal | low | medium | high | xhigh | max (según el modelo). Vacío = no se envía.
         esfuerzo=(os.environ.get('AGENTE_ESFUERZO', 'medium') or '').strip(),
-        max_vueltas=int(os.environ.get('AGENTE_MAX_VUELTAS') or 8),
+        max_vueltas=int(os.environ.get('AGENTE_MAX_VUELTAS') or 12),
         session_secret=secreto,
         cookie_segura=_bool('AGENTE_COOKIE_SEGURA', True),
         sesion_horas=int(os.environ.get('AGENTE_SESION_HORAS') or 8),

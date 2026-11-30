@@ -20,9 +20,10 @@ COPY --from=web /web/dist ./static
 # Mismo uid/gid que el usuario odoo de la imagen oficial (101): lee y escribe el filestore compartido.
 RUN groupadd --system --gid 101 agente \
     && useradd --system --uid 101 --gid 101 --no-create-home agente \
-    && mkdir -p /respaldos && chown 101:101 /respaldos
+    && mkdir -p /respaldos /reportes && chown 101:101 /respaldos /reportes
 USER agente
-ENV PYTHONUNBUFFERED=1
+# matplotlib necesita una carpeta escribible para su caché de fuentes.
+ENV PYTHONUNBUFFERED=1 MPLCONFIGDIR=/tmp/matplotlib
 EXPOSE 8000
 # --proxy-headers: la IP real del cliente llega desde Traefik (limite de intentos de login).
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]

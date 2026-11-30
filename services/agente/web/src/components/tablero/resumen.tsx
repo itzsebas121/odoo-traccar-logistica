@@ -18,11 +18,19 @@ const PROCEDENCIA: ChartConfig = {
 }
 const PEDIDOS: ChartConfig = { pedidos: { label: 'Pedidos', color: 'var(--serie-1)' } }
 const MAX_BARRAS = 45
+const CONTRA = 'que el periodo anterior'
 
 type Dia = { fecha: string; REAL: number; SIMULADO: number; pedidos: number; unidades: number }
 
 export function Resumen({ datos, alVerPronostico }: { datos: ResumenTablero; alVerPronostico: () => void }) {
   const { kpi } = datos
+  const ant = datos.periodo_anterior
+  // Sin pedidos en el periodo anterior no hay variación: se dice para que el «—» no parezca un error.
+  // Si el periodo anterior cruza de año, las fechas llevan el año («18 nov 2024 – 17 nov 2025»).
+  const dia = ant && ant.desde.slice(0, 4) !== ant.hasta.slice(0, 4) ? fmt.diaAnio : fmt.dia
+  const antes = (valor: string) => !ant ? undefined
+    : ant.pedidos ? `${dia(ant.desde)} – ${dia(ant.hasta)}: ${valor}`
+    : `Sin ventas del ${dia(ant.desde)} al ${dia(ant.hasta)} para comparar`
   const dias = useMemo(() => {
     const porDia = new Map<string, Dia>()
     for (const r of datos.serie) {
@@ -40,10 +48,14 @@ export function Resumen({ datos, alVerPronostico }: { datos: ResumenTablero; alV
   return (
     <div className="grid gap-4">
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <Kpi titulo="Ventas" valor={fmt.dinero(kpi.importe)} variacion={kpi.variacion_importe_7d} />
-        <Kpi titulo="Pedidos" valor={fmt.entero(kpi.pedidos)} variacion={kpi.variacion_pedidos_7d} />
-        <Kpi titulo="Ticket promedio" valor={fmt.dineroExacto(kpi.ticket)} />
-        <Kpi titulo="Unidades vendidas" valor={fmt.entero(kpi.unidades)} />
+        <Kpi titulo="Ventas" valor={fmt.dinero(kpi.importe)} variacion={kpi.variacion_importe} contra={CONTRA}
+             nota={antes(fmt.dinero(ant?.importe))} />
+        <Kpi titulo="Pedidos" valor={fmt.entero(kpi.pedidos)} variacion={kpi.variacion_pedidos} contra={CONTRA}
+             nota={antes(fmt.entero(ant?.pedidos))} />
+        <Kpi titulo="Ticket promedio" valor={fmt.dineroExacto(kpi.ticket)} variacion={kpi.variacion_ticket} contra={CONTRA}
+             nota={antes(fmt.dineroExacto(ant?.ticket))} />
+        <Kpi titulo="Unidades vendidas" valor={fmt.entero(kpi.unidades)} variacion={kpi.variacion_unidades} contra={CONTRA}
+             nota={antes(fmt.entero(ant?.unidades))} />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-3">

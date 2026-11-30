@@ -74,4 +74,7 @@ odoo shell --db_host=db --db_port=5432 --db_user=odoo --db_password "$PASSWORD" 
     --no-http --max-cron-threads=0 < /opt/logistica-init/reparar_tableros.py \
     || echo "odoo-init: AVISO: no se pudieron revisar los Tableros de Odoo." >&2
 
+# Usuario de solo lectura del asistente (si hay AGENTE_ODOO_PASSWORD). Un fallo aqui no frena el arranque.
+odoo shell --db_host=db --db_port=5432 --db_user=odoo --db_password "$PASSWORD" -d "$ODOO_DB"     --no-http --max-cron-threads=0 < /opt/logistica-init/usuario_asistente.py     || echo "odoo-init: AVISO: no se pudo crear el usuario de solo lectura del asistente." >&2
+
 python3 /opt/logistica-init/admin_password.py
