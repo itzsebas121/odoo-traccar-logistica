@@ -3,8 +3,43 @@
 
 export type Usuario = { nombre: string; login: string; modelo?: string }
 
+export type BloqueGrafico = {
+  tipo: 'grafico'
+  vista: 'barras' | 'lineas' | 'area' | 'torta'
+  titulo: string
+  etiquetas: string[]
+  series: { nombre: string; valores: (number | null)[] }[]
+  unidad?: string | null
+}
+
+export type BloqueArchivo = {
+  tipo: 'archivo'
+  formato: 'pdf' | 'xlsx' | 'csv'
+  id: string
+  nombre: string
+  titulo: string
+  paginas?: number
+  hojas?: number
+  filas?: number
+  bytes: number
+  url: string
+}
+
+export type BloqueMapa = {
+  tipo: 'mapa'
+  modo: 'puntos' | 'recorrido'
+  titulo: string
+  detalle?: string
+  unidad?: string
+  puntos: { lat: number; lon: number; valor: number; etiqueta: string }[]
+  lineas: { ruta: string; puntos: [number, number][] }[]
+}
+
 export type Bloque =
   | { tipo: 'texto'; texto: string }
+  | BloqueGrafico
+  | BloqueArchivo
+  | BloqueMapa
   | { tipo: 'pensamiento'; texto: string }
   | { tipo: 'error'; texto: string }
   | {
@@ -57,7 +92,15 @@ export const api = {
     pedir<ResumenConversacion & { mensajes: Mensaje[] }>(`/api/conversaciones/${encodeURIComponent(id)}`),
   borrar: (id: string) =>
     pedir<{ ok: boolean }>(`/api/conversaciones/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  uso: () => pedir<{ tokens_hoy: number; tope_dia: number | null }>('/api/uso'),
+  actividad: (evento?: string) =>
+    pedir<Actividad>(`/api/actividad${evento ? `?evento=${encodeURIComponent(evento)}` : ''}`),
 }
+
+export type EventoAuditoria = { momento: number; uid: number | null; login: string | null; evento: string; detalle: Record<string, unknown> }
+export type UsoDia = { login: string; dia: string; turnos: number; tokens: number }
+export type Actividad = { eventos: EventoAuditoria[]; uso: UsoDia[]; tope_dia: number | null }
+
 
 export type EventoChat =
   | { evento: 'conversacion'; datos: ResumenConversacion }
@@ -65,6 +108,9 @@ export type EventoChat =
   | { evento: 'pensamiento'; datos: { texto: string } }
   | { evento: 'herramienta'; datos: { id: string; nombre: string; etiqueta: string; entrada: Record<string, unknown> } }
   | { evento: 'herramienta_resultado'; datos: { id: string; ok: boolean; ms: number; resumen: string } }
+  | { evento: 'grafico'; datos: BloqueGrafico }
+  | { evento: 'archivo'; datos: BloqueArchivo }
+  | { evento: 'mapa'; datos: BloqueMapa }
   | { evento: 'fin'; datos: { uso: Record<string, number> } }
   | { evento: 'error'; datos: { mensaje: string } }
 
@@ -74,12 +120,13 @@ export async function enviarMensaje(
   conversacionId: string | null,
   alEvento: (e: EventoChat) => void,
   senal: AbortSignal,
+  regenerar = false,
 ) {
   const respuesta = await fetch('/api/chat', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Agente': '1', Accept: 'text/event-stream' },
-    body: JSON.stringify({ mensaje, conversacion_id: conversacionId }),
+    body: JSON.stringify({ mensaje, conversacion_id: conversacionId, regenerar }),
     signal: senal,
   })
   if (!respuesta.ok || !respuesta.body) {

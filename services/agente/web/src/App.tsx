@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { CircleNotchIcon } from '@phosphor-icons/react'
 
 import { BarraLateral, type Vista } from '@/components/barra-lateral'
+import { Actividad } from '@/components/actividad'
 import { BaseDeDatos } from '@/components/basedatos'
 import { Chat } from '@/components/chat/chat'
 import { Login } from '@/components/login'
@@ -10,7 +11,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { api, type Usuario } from '@/lib/api'
 
-const RUTAS: Record<string, Vista> = { '#/tablero': 'tablero', '#/base-de-datos': 'basedatos' }
+const RUTAS: Record<string, Vista> = { '#/tablero': 'tablero', '#/base-de-datos': 'basedatos', '#/actividad': 'actividad' }
 
 function vistaDeUrl(): Vista {
   return RUTAS[window.location.hash] ?? 'chat'
@@ -60,6 +61,7 @@ export default function App() {
             {vista === 'chat' && <Chat modelo={usuario.modelo} alSesionCaducada={sesionCaducada} />}
             {vista === 'tablero' && <Tablero alSesionCaducada={sesionCaducada} />}
             {vista === 'basedatos' && <BaseDeDatos alSesionCaducada={sesionCaducada} />}
+            {vista === 'actividad' && <Actividad alSesionCaducada={sesionCaducada} />}
           </main>
         </div>
       )}

@@ -14,6 +14,8 @@ const SUGERENCIAS = [
   { titulo: '¿Cuánto consumió cada cliente este mes?', detalle: 'Ventas confirmadas del mes en curso' },
   { titulo: '¿Qué productos se venden más?', detalle: 'Cantidad y monto por producto' },
   { titulo: '¿Cómo va la operación ahora?', detalle: 'Entregas, rutas activas y GPS de la flota' },
+  { titulo: '¿Cuánto se va a vender la próxima semana por zona?', detalle: 'Pronóstico de demanda del modelo' },
+  { titulo: 'Genera un reporte PDF de ventas y operación del último mes', detalle: 'Informe descargable con tablas y gráficos' },
 ]
 
 function aplicarEvento(bloques: Bloque[], e: EventoChat): Bloque[] {
@@ -33,6 +35,11 @@ function aplicarEvento(bloques: Bloque[], e: EventoChat): Bloque[] {
     case 'herramienta_resultado':
       return copia.map((b) => (b.tipo === 'herramienta' && b.id === e.datos.id
         ? { ...b, estado: e.datos.ok ? 'ok' : 'error', ms: e.datos.ms, resumen: e.datos.resumen } : b))
+    case 'grafico':
+    case 'archivo':
+    case 'mapa':
+      copia.push(e.datos)
+      return copia
     case 'error':
       copia.push({ tipo: 'error', texto: e.datos.mensaje })
       return copia
@@ -113,13 +120,21 @@ export function Chat({ modelo, alSesionCaducada }: { modelo?: string; alSesionCa
     }
   }
 
-  async function enviar(texto = borrador) {
+  async function enviar(texto = borrador, regenerar = false) {
     const mensaje = texto.trim()
     if (!mensaje || ocupado) return
-    setBorrador('')
+    if (!regenerar) setBorrador('')
     setOcupado(true)
     pegadoAlFinal.current = true
-    setMensajes((m) => [...m, { rol: 'usuario', bloques: [{ tipo: 'texto', texto: mensaje }] }, { rol: 'asistente', bloques: [] }])
+    setMensajes((m) => {
+      // Al regenerar se descarta la última respuesta (y su pregunta, que se vuelve a mostrar igual).
+      let base = m
+      if (regenerar) {
+        const i = m.map((x) => x.rol).lastIndexOf('usuario')
+        base = i >= 0 ? m.slice(0, i) : m
+      }
+      return [...base, { rol: 'usuario', bloques: [{ tipo: 'texto', texto: mensaje }] }, { rol: 'asistente', bloques: [] }]
+    })
     const control = new AbortController()
     abortar.current = control
     try {
@@ -134,7 +149,7 @@ export function Chat({ modelo, alSesionCaducada }: { modelo?: string; alSesionCa
           copia[copia.length - 1] = { ...ultimo, bloques: aplicarEvento(ultimo.bloques, e) }
           return copia
         })
-      }, control.signal)
+      }, control.signal, regenerar)
     } catch (err) {
       if (control.signal.aborted) {
         setMensajes((m) => {
@@ -145,15 +160,25 @@ export function Chat({ modelo, alSesionCaducada }: { modelo?: string; alSesionCa
         })
       } else {
         // Si el servidor rechazó el mensaje, se quita el turno vacío y se devuelve el texto al cuadro.
-        setMensajes((m) => m.slice(0, -2))
-        setBorrador(mensaje)
         manejarError(err)
+        if (regenerar && actual) {
+          api.conversacion(actual).then((c) => setMensajes(c.mensajes)).catch(() => setMensajes((m) => m.slice(0, -2)))
+        } else {
+          setMensajes((m) => m.slice(0, -2))
+          setBorrador(mensaje)
+        }
       }
     } finally {
       abortar.current = null
       setOcupado(false)
       recargarLista()
     }
+  }
+
+  function regenerar() {
+    const ultimaPregunta = [...mensajes].reverse().find((m) => m.rol === 'usuario')
+    const texto = ultimaPregunta?.bloques.map((b) => ('texto' in b ? b.texto : '')).join('')
+    if (texto && actual) enviar(texto, true)
   }
 
   const titulo = conversaciones.find((c) => c.id === actual)?.titulo ?? 'Nueva conversación'
@@ -238,7 +263,8 @@ export function Chat({ modelo, alSesionCaducada }: { modelo?: string; alSesionCa
           ) : (
             <div className="mx-auto max-w-3xl space-y-7 px-4 py-8 md:px-6">
               {mensajes.map((m, i) => (
-                <MensajeVista key={i} mensaje={m} enCurso={ocupado && i === mensajes.length - 1} />
+                <MensajeVista key={i} mensaje={m} enCurso={ocupado && i === mensajes.length - 1}
+                  alRegenerar={!ocupado && actual && i === mensajes.length - 1 && m.rol === 'asistente' ? regenerar : undefined} />
               ))}
               <div ref={fondo} />
             </div>

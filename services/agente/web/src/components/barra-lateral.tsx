@@ -1,4 +1,4 @@
-import { ChatCircleTextIcon, DatabaseIcon, SignOutIcon, SquaresFourIcon } from '@phosphor-icons/react'
+import { ChatCircleTextIcon, DatabaseIcon, ListChecksIcon, SignOutIcon, SquaresFourIcon } from '@phosphor-icons/react'
 import type { Icon } from '@phosphor-icons/react'
 
 import { Marca } from '@/components/marca'
@@ -6,12 +6,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { Usuario } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
-export type Vista = 'chat' | 'tablero' | 'basedatos'
+export type Vista = 'chat' | 'tablero' | 'basedatos' | 'actividad'
 
 const ENTRADAS: { id: Vista; etiqueta: string; icono: Icon }[] = [
   { id: 'chat', etiqueta: 'Asistente', icono: ChatCircleTextIcon },
   { id: 'tablero', etiqueta: 'Tablero', icono: SquaresFourIcon },
   { id: 'basedatos', etiqueta: 'Base', icono: DatabaseIcon },
+  { id: 'actividad', etiqueta: 'Actividad', icono: ListChecksIcon },
 ]
 
 function iniciales(nombre: string) {

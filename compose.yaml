@@ -31,6 +31,9 @@ services:
       PASSWORD: ${ODOO_DB_PASSWORD:?Configura ODOO_DB_PASSWORD}
       ODOO_DB: ${ODOO_DB:-logistica_dev}
       ODOO_ADMIN_PASSWORD: ${ODOO_ADMIN_PASSWORD:?Configura ODOO_ADMIN_PASSWORD}
+      # Usuario de solo lectura del asistente (vacia = no se crea y el asistente usa ODOO_USER).
+      AGENTE_ODOO_USER: ${AGENTE_ODOO_USER:-asistente.lectura}
+      AGENTE_ODOO_PASSWORD: ${AGENTE_ODOO_PASSWORD:-}
     volumes:
       # El mismo filestore que `odoo`: lo que se crea al instalar (p. ej. el JSON de los Tableros de Odoo) es un
       # adjunto. Sin este volumen quedaba en el disco del contenedor odoo-init y se perdia.
@@ -335,6 +338,11 @@ services:
       ODOO_DB: ${ODOO_DB:-logistica_dev}
       ODOO_USER: ${ODOO_USER:-admin}
       ODOO_PASSWORD: ${ODOO_PASSWORD:-${ODOO_ADMIN_PASSWORD}}
+      # Cuenta de solo lectura (la crea odoo-init). Con clave, el asistente la usa en vez de ODOO_USER.
+      AGENTE_ODOO_USER: ${AGENTE_ODOO_USER:-asistente.lectura}
+      AGENTE_ODOO_PASSWORD: ${AGENTE_ODOO_PASSWORD:-}
+      # Tope diario de tokens por usuario (0 = sin tope).
+      AGENTE_TOPE_TOKENS_DIA: ${AGENTE_TOPE_TOKENS_DIA:-2000000}
       # Sin clave el servicio arranca igual y avisa en el chat.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       AGENTE_MODELO: ${AGENTE_MODELO:-gpt-6.1-sol}
@@ -360,11 +368,17 @@ services:
       DWH_NAME: logistica_dwh
       DWH_USER: dwh_ro
       DWH_DB_PASSWORD: ${DWH_DB_PASSWORD:-}
+      # Conversaciones del asistente: base propia en el mismo PostgreSQL (se crea sola con PGUSER).
+      AGENTE_DB_NAME: ${AGENTE_DB_NAME:-logistica_agente}
+      # Reportes PDF que genera el asistente: dias que se guardan antes de borrarse.
+      AGENTE_REPORTES_DIAS: ${AGENTE_REPORTES_DIAS:-7}
     volumes:
       # Filestore de Odoo (adjuntos): va dentro de los respaldos y se reemplaza al restaurar.
       - odoo_data:/var/lib/odoo
       # Respaldos guardados en el servidor (sobreviven a los redespliegues).
       - respaldos:/respaldos
+      # Reportes PDF del asistente.
+      - agente_reportes:/reportes
     ports:
       - "127.0.0.1:8003:8000"
     healthcheck:
@@ -422,6 +436,7 @@ services:
 
 volumes:
   respaldos:
+  agente_reportes:
   postgres_odoo_data:
   odoo_data:
   traccar_data:

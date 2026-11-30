@@ -1,6 +1,7 @@
 """Dobles de prueba: Odoo y la API de OpenAI (Responses API) simulados, sin red."""
 import json
 import os
+import tempfile
 from types import SimpleNamespace as NS
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 os.environ.setdefault('AGENTE_SESSION_SECRET', 'x' * 40)
 os.environ.setdefault('AGENTE_COOKIE_SEGURA', 'false')
 os.environ.setdefault('AGENTE_STATIC_DIR', os.path.join(os.path.dirname(__file__), 'no-existe'))
+os.environ.setdefault('AGENTE_DIR_REPORTES', tempfile.mkdtemp(prefix='agente-reportes-'))
 
 
 class OdooFalso:
@@ -16,7 +18,7 @@ class OdooFalso:
         self.read_group_respuestas = {}
         self.search_read_respuestas = {}
 
-    async def read_group(self, modelo, dominio, campos, agrupar, orden=None, limit=None):
+    async def read_group(self, modelo, dominio, campos, agrupar, orden=None, limit=None, contexto=None):
         self.llamadas.append(('read_group', modelo, dominio, campos, agrupar, orden, limit))
         respuesta = self.read_group_respuestas.get((modelo, tuple(agrupar)))
         return respuesta(dominio) if callable(respuesta) else (respuesta or [])
@@ -32,7 +34,7 @@ class OdooFalso:
     async def autenticar_persona(self, login, clave):
         return {'admin@x': 2, 'vendedor@x': 7}.get(login) if clave == 'buena' else None
 
-    async def datos_admin(self, uid, grupo):
+    async def datos_admin(self, uid, grupo, clave=None):
         return {'name': 'Administrador', 'login': 'admin@x'} if uid == 2 else None
 
 

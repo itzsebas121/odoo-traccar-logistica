@@ -18,19 +18,26 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import agente, basedatos, tablero
+from . import agente, basedatos, herramientas, reportes, tablero
+from .registro import crear_registro
 from .config import cargar
-from .conversaciones import Almacen
+from .conversaciones import crear_almacen
 from .odoo import ClienteOdoo, ErrorOdoo
 
 logging.basicConfig(level=logging.INFO)
 _logger = logging.getLogger('agente')
 
 config = cargar()
-odoo = ClienteOdoo(config.odoo_url, config.odoo_db, config.odoo_user, config.odoo_password)
-almacen = Almacen()
+odoo = ClienteOdoo(config.odoo_url, config.odoo_db, config.odoo_user, config.odoo_password,
+                   respaldo=config.odoo_respaldo)
 _cliente_ia = None
 config_bd = basedatos.ConfigBD.desde_entorno()
+almacen = crear_almacen(config_bd, os.environ.get('AGENTE_DB_NAME') or 'logistica_agente')
+registro = crear_registro(almacen, config.zona_horaria)
+# Tope diario de tokens por usuario (la entrada leída del caché cuenta un 10 %). 0 = sin tope.
+TOPE_TOKENS_DIA = int(os.environ.get('AGENTE_TOPE_TOKENS_DIA') or 2_000_000)
+almacen_reportes = reportes.Almacen(os.environ.get('AGENTE_DIR_REPORTES') or '/reportes',
+                                    dias=int(os.environ.get('AGENTE_REPORTES_DIAS') or reportes.DIAS_RETENCION))
 dwh = tablero.Dwh.desde_entorno()
 if not dwh.params['password']:
     # Sin esto el tablero responde 503 y el motivo solo aparece al abrirlo: se avisa desde el arranque.
@@ -51,6 +58,11 @@ def cliente_ia():
     if _cliente_ia is None:
         _cliente_ia = openai.AsyncOpenAI(timeout=600, max_retries=2)
     return _cliente_ia
+
+
+def crear_contexto(usuario):
+    return herramientas.Contexto(odoo=odoo, dwh=dwh, cache=cache_tablero, zona=config.zona_horaria,
+                                 usuario=usuario, reportes=almacen_reportes)
 
 
 class Limitador:
@@ -122,6 +134,8 @@ class EntradaLogin(BaseModel):
 class EntradaChat(BaseModel):
     mensaje: str = Field(min_length=1, max_length=4000)
     conversacion_id: str | None = Field(None, max_length=40)
+    # Regenerar: descarta la última respuesta y vuelve a responder el último mensaje del usuario.
+    regenerar: bool = False
 
 
 @app.get('/api/salud')
@@ -135,16 +149,20 @@ async def login(datos: EntradaLogin, request: Request):
         raise HTTPException(429, 'Demasiados intentos. Espere unos minutos.')
     try:
         uid = await odoo.autenticar_persona(datos.login.strip(), datos.clave)
-        usuario = await odoo.datos_admin(uid, config.grupo_admin) if uid else None
+        usuario = await odoo.datos_admin(uid, config.grupo_admin, clave=datos.clave) if uid else None
     except ErrorOdoo as exc:
         _logger.warning('login_odoo_error %s', exc)
         raise HTTPException(503, 'No se pudo contactar con Odoo. Intente de nuevo.') from None
     if not uid:
+        await asyncio.to_thread(registro.auditar, {'login': datos.login.strip()[:200]}, 'login_fallido', ip=_ip(request))
         raise HTTPException(401, 'Usuario o contraseña incorrectos.')
     if not usuario:
+        await asyncio.to_thread(registro.auditar, {'uid': uid, 'login': datos.login.strip()[:200]}, 'login_denegado',
+                                ip=_ip(request))
         raise HTTPException(403, 'El asistente es solo para administradores de Odoo.')
     request.session.clear()
     request.session['usuario'] = {'uid': uid, 'nombre': usuario['name'], 'login': usuario['login']}
+    await asyncio.to_thread(registro.auditar, request.session['usuario'], 'login', ip=_ip(request))
     return {'nombre': usuario['name'], 'login': usuario['login']}
 
 
@@ -161,12 +179,12 @@ async def yo(usuario=Depends(usuario_actual)):
 
 @app.get('/api/conversaciones')
 async def listar(usuario=Depends(usuario_actual)):
-    return almacen.listar(usuario['uid'])
+    return await asyncio.to_thread(almacen.listar, usuario['uid'])
 
 
 @app.get('/api/conversaciones/{cid}')
 async def detalle(cid: str, usuario=Depends(usuario_actual)):
-    conversacion = almacen.obtener(usuario['uid'], cid)
+    conversacion = await asyncio.to_thread(almacen.obtener, usuario['uid'], cid)
     if not conversacion:
         raise HTTPException(404, 'Conversación no encontrada.')
     return {**conversacion.resumen(), 'mensajes': conversacion.vista}
@@ -174,7 +192,7 @@ async def detalle(cid: str, usuario=Depends(usuario_actual)):
 
 @app.delete('/api/conversaciones/{cid}', dependencies=[Depends(exigir_csrf)])
 async def borrar(cid: str, usuario=Depends(usuario_actual)):
-    if not almacen.borrar(usuario['uid'], cid):
+    if not await asyncio.to_thread(almacen.borrar, usuario['uid'], cid):
         raise HTTPException(404, 'Conversación no encontrada o en uso.')
     return {'ok': True}
 
@@ -188,29 +206,99 @@ async def chat(datos: EntradaChat, usuario=Depends(usuario_actual)):
     uid = usuario['uid']
     if not limite_chat.permitir(uid):
         raise HTTPException(429, 'Demasiados mensajes seguidos. Espere unos minutos.')
+    if TOPE_TOKENS_DIA and await asyncio.to_thread(registro.uso_hoy, uid) >= TOPE_TOKENS_DIA:
+        raise HTTPException(429, 'Se alcanzó el tope diario de uso del asistente. Vuelva a intentarlo mañana o pida '
+                                 'a quien administra el sistema que lo amplíe (AGENTE_TOPE_TOKENS_DIA).')
+    if datos.regenerar and not datos.conversacion_id:
+        raise HTTPException(400, 'Para regenerar indique la conversación.')
     if datos.conversacion_id:
-        conversacion = almacen.obtener(uid, datos.conversacion_id)
+        conversacion = await asyncio.to_thread(almacen.obtener, uid, datos.conversacion_id)
         if not conversacion:
             raise HTTPException(404, 'Conversación no encontrada.')
     else:
-        conversacion = almacen.crear(uid, datos.mensaje)
+        conversacion = await asyncio.to_thread(almacen.crear, uid, datos.mensaje)
     if conversacion.candado.locked():
         raise HTTPException(409, 'Esta conversación ya está respondiendo.')
 
     async def flujo():
         async with conversacion.candado:
-            conversacion.vista.append({'rol': 'usuario', 'bloques': [{'tipo': 'texto', 'texto': datos.mensaje}]})
+            mensaje = datos.mensaje
+            if datos.regenerar:
+                mensaje = _quitar_ultimo_turno(conversacion) or mensaje
+            conversacion.vista.append({'rol': 'usuario', 'bloques': [{'tipo': 'texto', 'texto': mensaje}]})
             yield _sse('conversacion', conversacion.resumen())
             if not os.environ.get('OPENAI_API_KEY'):
                 mensaje = 'Falta configurar OPENAI_API_KEY en el servicio del asistente.'
                 conversacion.vista.append({'rol': 'asistente', 'bloques': [{'tipo': 'error', 'texto': mensaje}]})
                 yield _sse('error', {'mensaje': mensaje})
                 return
-            async for evento in agente.ejecutar_turno(cliente_ia(), odoo, config, conversacion, datos.mensaje):
-                yield _sse(evento['evento'], evento['datos'])
+            ctx = crear_contexto(usuario)
+            usadas, resultado = [], 'cortada'
+            await asyncio.to_thread(registro.auditar, usuario, 'pregunta', conversacion=conversacion.id,
+                                    texto=mensaje, regenerada=datos.regenerar)
+            try:
+                async for evento in agente.ejecutar_turno(cliente_ia(), ctx, config, conversacion, mensaje):
+                    tipo, contenido = evento['evento'], evento['datos']
+                    if tipo == 'herramienta':
+                        usadas.append(contenido['nombre'])
+                    elif tipo == 'archivo':
+                        await asyncio.to_thread(registro.auditar, usuario, 'archivo_generado',
+                                                conversacion=conversacion.id, id=contenido['id'],
+                                                formato=contenido.get('formato'), titulo=contenido.get('titulo'))
+                    elif tipo == 'fin':
+                        resultado = 'ok'
+                        await asyncio.to_thread(registro.anotar_uso, usuario, conversacion.id, contenido['uso'])
+                    elif tipo == 'error':
+                        resultado = 'error'
+                    yield _sse(tipo, contenido)
+            finally:
+                await asyncio.to_thread(almacen.guardar, conversacion)
+                await asyncio.to_thread(registro.auditar, usuario, 'respuesta', conversacion=conversacion.id,
+                                        resultado=resultado, herramientas=usadas)
 
     return StreamingResponse(flujo(), media_type='text/event-stream',
                              headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+def _quitar_ultimo_turno(conversacion):
+    """Quita el último mensaje del usuario y la respuesta que le siguió (vista e historial); devuelve su texto."""
+    texto = None
+    for i in range(len(conversacion.vista) - 1, -1, -1):
+        if conversacion.vista[i].get('rol') == 'usuario':
+            texto = ''.join(b.get('texto', '') for b in conversacion.vista[i]['bloques'])
+            del conversacion.vista[i:]
+            break
+    for i in range(len(conversacion.historial) - 1, -1, -1):
+        if conversacion.historial[i].get('role') == 'user':
+            del conversacion.historial[i:]
+            break
+    return texto
+
+
+@app.get('/api/uso')
+async def uso(usuario=Depends(usuario_actual)):
+    hoy = await asyncio.to_thread(registro.uso_hoy, usuario['uid'])
+    return {'tokens_hoy': hoy, 'tope_dia': TOPE_TOKENS_DIA or None}
+
+
+@app.get('/api/actividad')
+async def actividad(evento: str | None = None, limite: int = 200, _usuario=Depends(usuario_actual)):
+    """Auditoría (quién entró, qué preguntó, qué generó o descargó) y uso de tokens por usuario y día."""
+    limite = max(1, min(limite, 1000))
+    eventos = await asyncio.to_thread(registro.actividad, limite, evento)
+    uso_dias = await asyncio.to_thread(registro.uso_por_usuario, 30)
+    return {'eventos': eventos, 'uso': uso_dias, 'tope_dia': TOPE_TOKENS_DIA or None}
+
+
+@app.get('/api/reportes/{rid}')
+async def descargar_reporte(rid: str, usuario=Depends(usuario_actual)):
+    """PDF generado por el asistente. Un reporte de otro usuario se trata como inexistente."""
+    encontrado = await asyncio.to_thread(almacen_reportes.obtener, usuario['uid'], rid)
+    if not encontrado:
+        raise HTTPException(404, 'Reporte no encontrado o vencido. Pida al asistente que lo genere de nuevo.')
+    ruta, info = encontrado
+    await asyncio.to_thread(registro.auditar, usuario, 'descarga', id=rid, nombre=info['nombre'])
+    return FileResponse(ruta, filename=info['nombre'], media_type=reportes.FORMATOS[info.get('formato', 'pdf')])
 
 
 # ------------------------------------------------------------------ base de datos (respaldos y restauración)
@@ -261,7 +349,7 @@ async def bd_estado(_usuario=Depends(usuario_actual)):
 async def bd_respaldar(datos: EntradaRespaldo, usuario=Depends(usuario_actual)):
     _exigir_bd_disponible()
     _exigir_clave_maestra(usuario, datos.clave_maestra)
-    _logger.info('bd_respaldo base=%s usuario=%s', datos.base, usuario['login'])
+    await asyncio.to_thread(registro.auditar, usuario, 'bd_respaldo', base=datos.base)
     ruta = await _en_exclusiva(basedatos.respaldar, config_bd, datos.base)
     return {'nombre': ruta.name, 'tamano_bytes': ruta.stat().st_size}
 
@@ -285,7 +373,7 @@ async def bd_borrar(nombre: str, datos: EntradaClave, usuario=Depends(usuario_ac
         basedatos.borrar(config_bd, nombre)
     except basedatos.ErrorBD as exc:
         raise HTTPException(404, str(exc)) from None
-    _logger.info('bd_borrado archivo=%s usuario=%s', nombre, usuario['login'])
+    await asyncio.to_thread(registro.auditar, usuario, 'bd_borrado', archivo=nombre)
     return {'ok': True}
 
 
@@ -322,7 +410,12 @@ async def bd_restaurar(
             raise HTTPException(400, f'Ese respaldo no es de {base}.')
     else:
         raise HTTPException(400, 'Elija un respaldo guardado o suba un archivo.')
-    return await _en_exclusiva(basedatos.restaurar, config_bd, base, ruta, usuario['login'])
+    await asyncio.to_thread(registro.auditar, usuario, 'bd_restaurar', base=base, archivo=ruta.name)
+    try:
+        return await _en_exclusiva(basedatos.restaurar, config_bd, base, ruta, usuario['login'])
+    finally:
+        if base == 'odoo':
+            odoo.olvidar_sesion()  # los usuarios e ids son los del respaldo: se vuelve a iniciar sesión
 
 
 async def _guardar_subida(archivo: UploadFile, destino):

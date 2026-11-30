@@ -1,8 +1,10 @@
-import { memo, useState } from 'react'
+import { lazy, memo, Suspense, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { CaretRightIcon, CheckCircleIcon, CircleNotchIcon, DatabaseIcon, LightbulbIcon, WarningCircleIcon } from '@phosphor-icons/react'
+import { ArrowClockwiseIcon, CaretRightIcon, CheckCircleIcon, CircleNotchIcon, CopyIcon, DatabaseIcon, LightbulbIcon, WarningCircleIcon } from '@phosphor-icons/react'
+import { toast } from 'sonner'
 
+import { ArchivoChat } from '@/components/chat/archivo'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { Bloque, Mensaje } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -41,6 +43,10 @@ const componentes: Components = {
   td: ({ children, style }) => <td style={style} className="border-t border-dashed px-3 py-2 align-top first:font-medium">{children}</td>,
 }
 
+// Recharts pesa: el gráfico se carga solo cuando hace falta.
+const GraficoChat = lazy(() => import('@/components/chat/grafico'))
+const MapaChat = lazy(() => import('@/components/chat/mapa'))
+
 const Texto = memo(function Texto({ texto, escribiendo }: { texto: string; escribiendo: boolean }) {
   return (
     <div className={cn('text-[15px] text-foreground/90', escribiendo && '[&>*:last-child]:cursor-escritura')}>
@@ -50,7 +56,9 @@ const Texto = memo(function Texto({ texto, escribiendo }: { texto: string; escri
 })
 
 function entradaLegible(entrada: Record<string, unknown>) {
-  const partes = Object.entries(entrada ?? {}).map(([k, v]) => `${k}: ${String(v)}`)
+  const valor = (v: unknown) => (Array.isArray(v) ? `${v.length} elementos`
+    : v !== null && typeof v === 'object' ? '{…}' : String(v))
+  const partes = Object.entries(entrada ?? {}).map(([k, v]) => `${k}: ${valor(v)}`)
   return partes.length ? partes.join(' · ') : 'sin parámetros'
 }
 
@@ -90,7 +98,7 @@ function Pensamiento({ texto, activo }: { texto: string; activo: boolean }) {
   )
 }
 
-export function MensajeVista({ mensaje, enCurso }: { mensaje: Mensaje; enCurso: boolean }) {
+export function MensajeVista({ mensaje, enCurso, alRegenerar }: { mensaje: Mensaje; enCurso: boolean; alRegenerar?: () => void }) {
   if (mensaje.rol === 'usuario') {
     const texto = mensaje.bloques.map((b) => ('texto' in b ? b.texto : '')).join('')
     return (
@@ -121,6 +129,20 @@ export function MensajeVista({ mensaje, enCurso }: { mensaje: Mensaje; enCurso: 
               return <Pensamiento key={i} texto={b.texto} activo={enCurso && i === ultimo} />
             case 'herramienta':
               return <Herramienta key={b.id} b={b} />
+            case 'grafico':
+              return (
+                <Suspense key={i} fallback={<div className="h-72 animate-pulse rounded-md border bg-card" />}>
+                  <GraficoChat g={b} />
+                </Suspense>
+              )
+            case 'mapa':
+              return (
+                <Suspense key={i} fallback={<div className="h-80 animate-pulse rounded-md border bg-card" />}>
+                  <MapaChat m={b} />
+                </Suspense>
+              )
+            case 'archivo':
+              return <ArchivoChat key={b.id} a={b} />
             case 'error':
               return (
                 <p key={i} role="alert" className="flex items-start gap-2 border-l-2 border-destructive bg-destructive/5 px-3 py-2 text-sm text-destructive">
@@ -129,7 +151,29 @@ export function MensajeVista({ mensaje, enCurso }: { mensaje: Mensaje; enCurso: 
               )
           }
         })}
+        {!enCurso && mensaje.bloques.length > 0 && (
+          <Acciones mensaje={mensaje} alRegenerar={alRegenerar} />
+        )}
       </div>
+    </div>
+  )
+}
+
+function Acciones({ mensaje, alRegenerar }: { mensaje: Mensaje; alRegenerar?: () => void }) {
+  const texto = mensaje.bloques.map((b) => (b.tipo === 'texto' ? b.texto : '')).join('\n\n').trim()
+  const boton = 'flex items-center gap-1 rounded px-1.5 py-1 font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
+  return (
+    <div className="-ml-1.5 flex items-center gap-1">
+      {texto && (
+        <button type="button" className={boton} onClick={() => navigator.clipboard.writeText(texto).then(() => toast.success('Respuesta copiada'))}>
+          <CopyIcon size={13} /> Copiar
+        </button>
+      )}
+      {alRegenerar && (
+        <button type="button" className={boton} onClick={alRegenerar}>
+          <ArrowClockwiseIcon size={13} /> Regenerar
+        </button>
+      )}
     </div>
   )
 }

@@ -45,7 +45,7 @@ export function Compositor({ valor, alCambiar, alEnviar, alDetener, ocupado }: {
           onChange={(e) => alCambiar(e.target.value)}
           onKeyDown={teclas}
           maxLength={4000}
-          placeholder="Pregunta por clientes, ventas, facturas o la flota…"
+          placeholder="Pregunta por ventas, clientes, demanda o la flota, o pide un gráfico o un reporte PDF…"
           aria-label="Mensaje para el asistente"
           className="max-h-[220px] min-h-[40px] flex-1 resize-none bg-transparent py-2 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground/70"
         />
