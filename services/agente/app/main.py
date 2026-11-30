@@ -494,6 +494,12 @@ async def tablero_operacion(desde: str | None = None, hasta: str | None = None, 
                                             conductor=conductor))
 
 
+@app.get('/api/tablero/clientes')
+async def tablero_clientes(desde: str | None = None, hasta: str | None = None, procedencia: str | None = None,
+                           zona: str | None = None, _usuario=Depends(usuario_actual)):
+    return await _seccion('clientes', dict(desde=desde, hasta=hasta, procedencia=procedencia, zona=zona))
+
+
 @app.get('/api/tablero/opciones')
 async def tablero_opciones(_usuario=Depends(usuario_actual)):
     """Valores de los filtros: zonas, categorías y conductores."""

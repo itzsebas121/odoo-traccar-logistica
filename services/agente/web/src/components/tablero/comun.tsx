@@ -9,11 +9,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { fmt } from './datos'
 
 // ------------------------------------------------------------------ piezas
-export function Kpi({ titulo, valor, detalle, variacion, nota }: {
+export function Kpi({ titulo, valor, detalle, variacion, contra = 'que la semana anterior', nota }: {
   titulo: string
   valor: string
   detalle?: ReactNode
   variacion?: number | null
+  /** Con qué se compara la variación («que el periodo anterior»). */
+  contra?: string
   nota?: string
 }) {
   const sube = variacion != null && variacion >= 0
@@ -28,7 +30,7 @@ export function Kpi({ titulo, valor, detalle, variacion, nota }: {
           <p className="flex items-center gap-1 text-xs text-muted-foreground">
             {sube ? <ArrowUpRightIcon size={14} aria-hidden /> : <ArrowDownRightIcon size={14} aria-hidden />}
             <span className="font-medium text-foreground tabular-nums">{fmt.pct(Math.abs(variacion))}</span>
-            {sube ? 'más' : 'menos'} que la semana anterior
+            {sube ? 'más' : 'menos'} {contra}
           </p>
         )}
         {detalle && <p className="text-xs text-muted-foreground">{detalle}</p>}

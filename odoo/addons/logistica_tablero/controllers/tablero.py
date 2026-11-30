@@ -28,6 +28,7 @@ FILTROS = {
     'pronostico': ('desde', 'hasta', 'procedencia', 'zona', 'categoria'),
     'pronostico_detalle': ('desde', 'hasta', 'procedencia', 'zona', 'categoria'),
     'operacion': ('desde', 'hasta', 'procedencia', 'zona', 'conductor'),
+    'clientes': ('desde', 'hasta', 'procedencia', 'zona'),
     'opciones': (),
 }
 PAGINA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'app',

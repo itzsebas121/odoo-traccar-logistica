@@ -201,6 +201,13 @@ def resumen(dwh, f):
                COUNT(DISTINCT pedido_id_odoo) AS total
         FROM v_bi_lineas_venta
         WHERE fecha BETWEEN %(desde)s AND %(hasta)s AND {ZONA} AND {CATEGORIA}""", p)[0]
+    # Periodo anterior del mismo largo, justo antes del elegido (30 días -> los 30 días previos).
+    largo = (f.hasta - f.desde).days + 1
+    antes = dict(p, desde=f.desde - timedelta(days=largo), hasta=f.desde - timedelta(days=1))
+    previo = (dwh.consultar('resumen_anterior', f"""
+        SELECT COALESCE(SUM(importe), 0) AS importe, COUNT(DISTINCT pedido_id_odoo) AS pedidos,
+               COALESCE(SUM(unidades), 0) AS unidades
+        FROM v_bi_lineas_venta WHERE {FILTRO} AND {ZONA} AND {CATEGORIA}""", antes) or [{}])[0]
     demo = dwh.consultar('hay_demo', "SELECT EXISTS (SELECT 1 FROM v_bi_pedidos WHERE procedencia = 'SIMULADO') AS hay")
     # Pronóstico de todo el negocio (suma de productos) con los mismos filtros de zona y categoría
     total = dwh.consultar('resumen_pronostico', f"""
@@ -212,12 +219,24 @@ def resumen(dwh, f):
         return round(100.0 * (_num(a) - _num(b)) / _num(b), 1) if _num(b) else None
 
     pedidos = int(tot['pedidos'] or 0)
+    pedidos_previo = int(previo.get('pedidos') or 0)
+    ticket = round(_num(tot['importe']) / pedidos, 2) if pedidos else None
+    ticket_previo = round(_num(previo.get('importe')) / pedidos_previo, 2) if pedidos_previo else None
+    hay_previo = bool(pedidos_previo)
     return {
         'rango': _rango(f),
+        'periodo_anterior': {'desde': antes['desde'].isoformat(), 'hasta': antes['hasta'].isoformat(),
+                             'importe': _num(previo.get('importe')), 'pedidos': pedidos_previo,
+                             'unidades': _num(previo.get('unidades')), 'ticket': ticket_previo},
         'ultimo_dia': ultimo_dia(dwh),
         'hay_demo': bool(demo and demo[0]['hay']),
         'kpi': {'importe': _num(tot['importe']), 'pedidos': pedidos, 'unidades': _num(tot['unidades']),
-                'ticket': round(_num(tot['importe']) / pedidos, 2) if pedidos else None,
+                'ticket': ticket,
+                # frente al periodo anterior del mismo largo (None si entonces no hubo ventas)
+                'variacion_importe': var(tot['importe'], previo.get('importe')) if hay_previo else None,
+                'variacion_pedidos': var(pedidos, pedidos_previo) if hay_previo else None,
+                'variacion_unidades': var(tot['unidades'], previo.get('unidades')) if hay_previo else None,
+                'variacion_ticket': var(ticket, ticket_previo) if hay_previo else None,
                 'variacion_importe_7d': var(ventana['importe_7d'], ventana['importe_7d_previo']),
                 'variacion_pedidos_7d': var(ventana['pedidos_7d'], ventana['pedidos_7d_previo'])},
         'serie': serie,
@@ -347,6 +366,9 @@ def pronostico_detalle(dwh, f, producto_sk=None):
     return {'rango': _rango(f), 'serie': serie}
 
 
+UMBRAL_DESVIO_PCT = 15   # una ruta «se desvía» si su km o su tiempo real se aparta del plan al menos esto
+
+
 def operacion(dwh, f):
     f = resolver(dwh, f)
     p = _params(f)
@@ -378,6 +400,44 @@ def operacion(dwh, f):
         FROM v_bi_ruta_plan_vs_real
         WHERE {FILTRO} AND conductor IS NOT NULL AND km_real IS NOT NULL AND {CONDUCTOR} AND {RUTA_EN_ZONA}
         GROUP BY conductor ORDER BY km_real DESC LIMIT 15""", p)
+    # Desempeño por conductor: entregas (resultado y puntualidad) y rutas (desvío frente al plan).
+    por_conductor = dwh.consultar('operacion_desempeno', f"""
+        SELECT conductor, COUNT(*) AS entregas,
+               COUNT(*) FILTER (WHERE resultado = 'entregado') AS entregadas,
+               COUNT(*) FILTER (WHERE resultado = 'no_entregado') AS no_entregadas,
+               COUNT(*) FILTER (WHERE a_tiempo) AS a_tiempo, COUNT(a_tiempo) AS con_plan,
+               COUNT(*) FILTER (WHERE intentos > 1) AS con_reintento
+        FROM v_bi_entregas WHERE {FILTRO} AND conductor IS NOT NULL AND {ZONA} AND {CONDUCTOR}
+        GROUP BY conductor""", p)
+    rutas_conductor = {r['conductor']: r for r in dwh.consultar('operacion_desempeno_rutas', f"""
+        SELECT conductor, COUNT(*) AS rutas, AVG(ABS(desviacion_km_pct)) AS desvio_km_pct,
+               AVG(ABS(desviacion_min_pct)) AS desvio_min_pct
+        FROM v_bi_ruta_plan_vs_real
+        WHERE {FILTRO} AND conductor IS NOT NULL AND {CONDUCTOR} AND {RUTA_EN_ZONA}
+        GROUP BY conductor""", p)}
+    desempeno = []
+    for r in por_conductor:
+        ru = rutas_conductor.get(r['conductor'], {})
+        cerradas = int(r['entregadas'] or 0) + int(r['no_entregadas'] or 0)
+        desempeno.append({
+            'conductor': r['conductor'], 'entregas': int(r['entregas'] or 0),
+            'entregadas': int(r['entregadas'] or 0), 'no_entregadas': int(r['no_entregadas'] or 0),
+            'pct_entregado': _pct(int(r['entregadas'] or 0), cerradas),
+            'pct_a_tiempo': _pct(int(r['a_tiempo'] or 0), int(r['con_plan'] or 0)),
+            'con_reintento': int(r['con_reintento'] or 0),
+            'rutas': int(ru.get('rutas') or 0),
+            'desvio_km_pct': None if ru.get('desvio_km_pct') is None else round(_num(ru['desvio_km_pct']), 1),
+            'desvio_min_pct': None if ru.get('desvio_min_pct') is None else round(_num(ru['desvio_min_pct']), 1)})
+    desempeno.sort(key=lambda x: -x['entregas'])
+    # Rutas que más se apartan del plan (en km o en minutos), para revisarlas.
+    desviadas = dwh.consultar('operacion_rutas_desviadas', f"""
+        SELECT codigo, fecha, conductor, placa, km_planificado, km_real, desviacion_km_pct, min_planificado,
+               min_real, desviacion_min_pct, paradas_total, paradas_fallidas
+        FROM v_bi_ruta_plan_vs_real
+        WHERE {FILTRO} AND {CONDUCTOR} AND {RUTA_EN_ZONA}
+          AND GREATEST(ABS(COALESCE(desviacion_km_pct, 0)), ABS(COALESCE(desviacion_min_pct, 0))) >= %(umbral)s
+        ORDER BY GREATEST(ABS(COALESCE(desviacion_km_pct, 0)), ABS(COALESCE(desviacion_min_pct, 0))) DESC
+        LIMIT 8""", dict(p, umbral=UMBRAL_DESVIO_PCT))
     return {
         'rango': _rango(f),
         'kpi': {'entregas': int(ent['total'] or 0), 'entregadas': int(ent['entregadas'] or 0),
@@ -387,6 +447,76 @@ def operacion(dwh, f):
                 'rutas': int(plan['rutas'] or 0), 'rutas_con_gps': int(plan['rutas_con_gps'] or 0),
                 'km_planificado': _num(plan['km_plan']), 'km_real': _num(plan['km_real'])},
         'por_dia': por_dia, 'rutas': rutas, 'conductores': conductores,
+        'desempeno_conductores': desempeno, 'rutas_desviadas': desviadas, 'umbral_desvio_pct': UMBRAL_DESVIO_PCT,
+    }
+
+
+# Pedidos con el código de su zona (v_bi_pedidos trae la clave de zona, no el código).
+PEDIDOS_ZONA = """
+    SELECT p.pedido_id_odoo, p.fecha, p.cliente_sk, p.importe, p.procedencia, z.zona
+    FROM v_bi_pedidos p LEFT JOIN v_bi_dim_zona z ON z.zona_sk = p.zona_sk"""
+DIAS_INACTIVO = 90   # ventana previa al periodo en la que se buscan clientes que dejaron de comprar
+MAX_CLIENTES = 10
+
+
+def clientes(dwh, f):
+    """Clientes del periodo: activos, nuevos, recurrentes, los que más compran y los que dejaron de comprar."""
+    f = resolver(dwh, f)
+    p = _params(f)
+    largo = (f.hasta - f.desde).days + 1
+    p.update(desde_previo=f.desde - timedelta(days=largo), desde_inactivo=f.desde - timedelta(days=DIAS_INACTIVO),
+             limite=MAX_CLIENTES)
+    base = f"""
+        WITH ped AS (SELECT * FROM ({PEDIDOS_ZONA}) x WHERE {PROC} AND {ZONA}),
+             primera AS (SELECT cliente_sk, MIN(fecha) AS primera FROM ped GROUP BY cliente_sk),
+             periodo AS (SELECT cliente_sk, COUNT(*) AS pedidos, SUM(importe) AS importe, MAX(fecha) AS ultima
+                         FROM ped WHERE fecha BETWEEN %(desde)s AND %(hasta)s GROUP BY cliente_sk)"""
+    kpi = (dwh.consultar('clientes_kpi', base + """
+        SELECT COUNT(*) AS activos,
+               COUNT(*) FILTER (WHERE pr.primera >= %(desde)s) AS nuevos,
+               COUNT(*) FILTER (WHERE pe.pedidos > 1) AS recurrentes,
+               COALESCE(SUM(pe.importe), 0) AS importe,
+               (SELECT COUNT(DISTINCT cliente_sk) FROM ped
+                 WHERE fecha >= %(desde_previo)s AND fecha < %(desde)s) AS activos_previo,
+               (SELECT COUNT(DISTINCT cliente_sk) FROM ped
+                 WHERE fecha >= %(desde_inactivo)s AND fecha < %(desde)s
+                   AND cliente_sk NOT IN (SELECT cliente_sk FROM periodo)) AS inactivos
+        FROM periodo pe JOIN primera pr USING (cliente_sk)""", p) or [{}])[0]
+    top = dwh.consultar('clientes_top', base + """
+        SELECT c.cliente, c.zona, pe.pedidos, pe.importe, ROUND((pe.importe / pe.pedidos)::numeric, 2) AS ticket,
+               pe.ultima AS ultima_compra, pr.primera >= %(desde)s AS nuevo
+        FROM periodo pe JOIN primera pr USING (cliente_sk) LEFT JOIN v_bi_dim_cliente c USING (cliente_sk)
+        ORDER BY pe.importe DESC LIMIT %(limite)s""", p)
+    # Compraron en los DIAS_INACTIVO días previos al periodo y no volvieron: a quién llamar primero.
+    inactivos = dwh.consultar('clientes_inactivos', base + """
+        , antes AS (SELECT cliente_sk, COUNT(*) AS pedidos, SUM(importe) AS importe, MAX(fecha) AS ultima
+                    FROM ped WHERE fecha >= %(desde_inactivo)s AND fecha < %(desde)s GROUP BY cliente_sk)
+        SELECT c.cliente, c.zona, a.pedidos, a.importe, a.ultima AS ultima_compra,
+               (%(hasta)s::date - a.ultima) AS dias_sin_comprar
+        FROM antes a LEFT JOIN v_bi_dim_cliente c USING (cliente_sk)
+        WHERE a.cliente_sk NOT IN (SELECT cliente_sk FROM periodo)
+        ORDER BY a.importe DESC LIMIT %(limite)s""", p)
+    semanas = dwh.consultar('clientes_semanas', base + """
+        SELECT date_trunc('week', ped.fecha)::date AS semana, COUNT(DISTINCT ped.cliente_sk) AS activos,
+               COUNT(DISTINCT ped.cliente_sk) FILTER (WHERE pr.primera >= date_trunc('week', ped.fecha)) AS nuevos
+        FROM ped JOIN primera pr USING (cliente_sk)
+        WHERE ped.fecha BETWEEN %(desde)s AND %(hasta)s
+        GROUP BY 1 ORDER BY 1""", p)
+    zonas = nombres_zona(dwh)
+    for fila in top + inactivos:
+        fila['zona'] = zonas.get(fila.get('zona'), fila.get('zona'))
+    activos = int(kpi.get('activos') or 0)
+    previo = int(kpi.get('activos_previo') or 0)
+    return {
+        'rango': _rango(f),
+        'kpi': {'activos': activos, 'nuevos': int(kpi.get('nuevos') or 0),
+                'recurrentes': int(kpi.get('recurrentes') or 0),
+                'pct_recurrentes': _pct(int(kpi.get('recurrentes') or 0), activos),
+                'importe_por_cliente': round(_num(kpi.get('importe')) / activos, 2) if activos else None,
+                'inactivos': int(kpi.get('inactivos') or 0),
+                'variacion_activos': round(100.0 * (activos - previo) / previo, 1) if previo else None},
+        'dias_inactivo': DIAS_INACTIVO,
+        'top': top, 'inactivos': inactivos, 'semanas': semanas,
     }
 
 
@@ -402,7 +532,8 @@ def opciones(dwh, _f=None):
 
 
 SECCIONES = {'resumen': resumen, 'demanda': demanda, 'pronostico': pronostico,
-             'pronostico_detalle': pronostico_detalle, 'operacion': operacion, 'opciones': opciones}
+             'pronostico_detalle': pronostico_detalle, 'operacion': operacion, 'clientes': clientes,
+             'opciones': opciones}
 
 
 def _texto(valor, nombre):
