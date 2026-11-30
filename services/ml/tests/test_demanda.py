@@ -256,7 +256,7 @@ def test_api_comparativa_con_el_archivo_del_repo(tmp_path):
     c = TestClient(create_app(tmp_path, analisis))
     r = c.get("/demanda/comparativa")
     assert r.status_code == 200, r.text
-    assert r.json()["elegido"]["modelo"] == "media_dia_semana_8"
+    assert r.json()["elegido"]["modelo"] == "lightgbm_tweedie"     # ganador de analisis/comparativa_modelos.json
 
 
 def test_elegir_solo_modelos_que_el_servidor_puede_usar_sin_entrenar():

@@ -268,7 +268,7 @@ services:
       ETL_RETENTION_DAYS: ${ETL_RETENTION_DAYS:-30}
       ETL_TRACCAR_DAYS: ${ETL_TRACCAR_DAYS:-30}
       # Segundos de espera por cada informe de Traccar (subir con mucho historico GPS).
-      ETL_TRACCAR_TIMEOUT_S: ${ETL_TRACCAR_TIMEOUT_S:-30}
+      ETL_TRACCAR_TIMEOUT_S: ${ETL_TRACCAR_TIMEOUT_S:-120}
 
   # ETL periodico (se levanta con `docker compose up`, tambien en Dokploy): al arrancar corre `etl bootstrap`
   # (crea o actualiza bases, roles, tablas y vistas; aditivo, nunca --reset), una corrida al arrancar y luego a las
@@ -297,7 +297,10 @@ services:
       start_period: 900s
 
   seed:
-    image: python:3.12-slim
+    # Imagen del ETL (Python 3.12 + psycopg2): seed.py solo usa la biblioteca estandar, y seed_historico.py necesita
+    # psycopg2 para corregir el odometro de Traccar despues de cargar el GPS historico.
+    build: ./services/etl
+    image: logistica-etl
     depends_on:
       odoo:
         condition: service_healthy
@@ -322,7 +325,48 @@ services:
       # Historial de demostracion (3 meses de pedidos sinteticos). Por defecto NO: en el servidor se mezclaria con
       # los datos reales. En local se activa con SEED_HISTORIAL=true en .env (asi viene en .env.example).
       SEED_HISTORIAL: ${SEED_HISTORIAL:-false}
-    command: ["python", "seeds/seed.py"]
+      # Historial de 6 meses con datos erroneos para probar el ETL (seeds/seed_historico.py). Con true, cada
+      # despliegue lo completa despues del sembrado base (es idempotente: lo ya cargado se omite). Ver README.
+      SEED_HISTORICO: ${SEED_HISTORICO:-false}
+      TRACCAR_OSMAND_URL: http://traccar:5055
+      TRACCAR_DB_HOST: db
+      TRACCAR_DB_NAME: traccar
+      TRACCAR_DB_USER: ${TRACCAR_DB_USER:-traccar}
+      TRACCAR_DB_PASSWORD: ${TRACCAR_DB_PASSWORD:?Configura TRACCAR_DB_PASSWORD}
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["sh", "-c", "python seeds/seed.py && if [ \"$$SEED_HISTORICO\" = true ]; then python -u seeds/seed_historico.py; fi"]
+
+  # Historial de 6 meses + datos erroneos de prueba, bajo demanda (el mismo script que SEED_HISTORICO=true):
+  #   docker compose --profile historico run --rm seed-historico [--plan] [--meses 6] [--sin-errores] [--reiniciar]
+  # Despues, ETL completo: docker compose --profile etl run --rm etl run --mode full
+  seed-historico:
+    build: ./services/etl
+    image: logistica-etl
+    profiles: ["historico"]
+    depends_on:
+      odoo:
+        condition: service_healthy
+      traccar:
+        condition: service_healthy
+    working_dir: /app
+    volumes:
+      - ./:/app:ro
+    environment:
+      ODOO_URL: http://odoo:8069
+      ODOO_DB: ${ODOO_DB:-logistica_dev}
+      ODOO_USER: ${ODOO_USER:-admin}
+      ODOO_PASSWORD: ${ODOO_PASSWORD:-${ODOO_ADMIN_PASSWORD}}
+      TRACCAR_URL: http://traccar:8082
+      TRACCAR_OSMAND_URL: http://traccar:5055
+      TRACCAR_ADMIN_EMAIL: ${TRACCAR_ADMIN_EMAIL:?Configura TRACCAR_ADMIN_EMAIL}
+      TRACCAR_ADMIN_PASSWORD: ${TRACCAR_ADMIN_PASSWORD:?Configura TRACCAR_ADMIN_PASSWORD}
+      INTEGRATION_TRACCAR_EMAIL: ${INTEGRATION_TRACCAR_EMAIL:?Configura INTEGRATION_TRACCAR_EMAIL}
+      TRACCAR_DB_HOST: db
+      TRACCAR_DB_NAME: traccar
+      TRACCAR_DB_USER: ${TRACCAR_DB_USER:-traccar}
+      TRACCAR_DB_PASSWORD: ${TRACCAR_DB_PASSWORD:?Configura TRACCAR_DB_PASSWORD}
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["python", "-u", "seeds/seed_historico.py"]
 
   # Asistente del administrador (chat con GPT de OpenAI + interfaz React). Lee Odoo con permisos de solo consulta.
   agente:

@@ -157,20 +157,45 @@ def test_tramos_cubren_la_ventana_sin_huecos():
 
 def test_traccar_pide_posiciones_por_tramo_y_viajes_de_una_vez():
     """Las posiciones (voluminosas) se piden en tramos de 7 dias. Los viajes y las paradas, en una sola peticion por
-    dispositivo: Traccar los calcula dentro de la ventana pedida, y un borde de tramo partiria en dos cada viaje
-    que lo cruza (con el primer trozo acortado y el segundo cargado como un viaje distinto)."""
+    dispositivo mientras la ventana no pase de 7 dias: Traccar los calcula dentro de la ventana pedida, y un borde
+    de tramo partiria en dos cada viaje que lo cruza."""
+    s = Sesion()
+    ini = datetime(2026, 11, 1, tzinfo=UTC)
+    datos = traccar(s).fetch(ini, ini + timedelta(days=6))
+    assert [d["id"] for d in datos["devices"]] == [10, 11]
+    assert len(datos["positions"]) == 2                     # 2 dispositivos x 1 tramo
+    assert len(datos["trips"]) == len(datos["stops"]) == 2  # 2 dispositivos x 1 ventana
+    assert len(s.pedidos) == 1 + 2 * 1 + 2 * 2
+    viajes = [p for u, p in s.pedidos if u.endswith("/reports/trips")]
+    assert viajes[0] == {"deviceId": 10, "from": "2026-11-01T00:00:00.000Z", "to": "2026-11-07T00:00:00.000Z"}
+    assert s.auth == ("u", "p")
+
+
+def test_traccar_parte_los_viajes_de_una_ventana_larga_a_medianoche():
+    """Una ventana de 10 dias: posiciones en 2 tramos de 7 dias y viajes en 2 tramos cortados a las 00:00 locales."""
     s = Sesion()
     ini = datetime(2026, 11, 1, tzinfo=UTC)
     datos = traccar(s).fetch(ini, ini + timedelta(days=10))
-    assert [d["id"] for d in datos["devices"]] == [10, 11]
-    assert len(datos["positions"]) == 4                     # 2 dispositivos x 2 tramos
-    assert len(datos["trips"]) == len(datos["stops"]) == 2  # 2 dispositivos x 1 ventana
-    assert len(s.pedidos) == 1 + 2 * 2 + 2 * 2
+    assert len(datos["positions"]) == 4 and len(datos["trips"]) == len(datos["stops"]) == 4
     posiciones = [p for u, p in s.pedidos if u.endswith("/reports/route")]
     assert posiciones[0] == {"deviceId": 10, "from": "2026-11-01T00:00:00.000Z", "to": "2026-11-08T00:00:00.000Z"}
     viajes = [p for u, p in s.pedidos if u.endswith("/reports/trips")]
-    assert viajes[0] == {"deviceId": 10, "from": "2026-11-01T00:00:00.000Z", "to": "2026-11-11T00:00:00.000Z"}
-    assert s.auth == ("u", "p")
+    assert viajes[:2] == [{"deviceId": 10, "from": "2026-11-01T00:00:00.000Z", "to": "2026-11-08T05:00:00.000Z"},
+                          {"deviceId": 10, "from": "2026-11-08T05:00:00.000Z", "to": "2026-11-11T00:00:00.000Z"}]
+
+
+def test_ventana_larga_de_viajes_se_parte_a_medianoche_local():
+    """Una carga completa de meses (historial) no cabe en una peticion: tramos de 7 dias que terminan a las 00:00
+    de Guayaquil (05:00 UTC), sin huecos. Una ventana normal sigue siendo una sola."""
+    ini = datetime(2026, 5, 30, 14, tzinfo=UTC)
+    fin = datetime(2026, 11, 29, 23, tzinfo=UTC)
+    partes = et.tramos_viajes(ini, fin)
+    assert partes[0][0] == ini and partes[-1][1] == fin
+    assert all(partes[i][1] == partes[i + 1][0] for i in range(len(partes) - 1))
+    assert all(b.hour == 5 and b.minute == 0 for _a, b in partes[:-1])
+    assert len(partes) == 27 and all(b - a <= timedelta(days=7) for a, b in partes)
+    assert et.tramos_viajes(ini, ini + timedelta(days=6)) == [(ini, ini + timedelta(days=6))]
+    assert et.tramos_viajes(ini, ini) == []
 
 
 def test_traccar_reintenta_5xx_y_cortes():

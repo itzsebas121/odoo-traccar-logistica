@@ -223,5 +223,10 @@ with t_etl:
         tabla(ind["etl_calidad"])
         st.subheader("Rechazos por regla de calidad")
         tabla(ind["etl_rechazos"])
+        st.subheader("Limpieza de la ultima corrida")
+        st.caption("Rechazado: la fila no llega al DWH (queda en staging con su motivo). Corregido: la fila se "
+                   "cargo despues de limpiarla (nombre normalizado, registro duplicado reasignado al original, "
+                   "entrega completada con el cliente de su pedido).")
+        tabla(ind["etl_ultima_limpieza"])
         st.subheader("Corridas")
         tabla(ej)

@@ -3,13 +3,20 @@
 Los informes se piden por dispositivo. Las posiciones (voluminosas) van en tramos de pocos dias, para que una ventana
 larga no agote el tiempo de espera del servidor. Los viajes y las paradas van en una sola peticion por dispositivo:
 Traccar los calcula con las posiciones de la ventana pedida, asi que un borde de tramo partiria en dos cada viaje que
-lo cruza (un primer trozo acortado y un segundo que pareceria otro viaje)."""
+lo cruza (un primer trozo acortado y un segundo que pareceria otro viaje). Una ventana de mas de VIAJES_MAX_DIAS
+(la corrida completa de 30 dias o el historial de meses) se parte igual, porque Traccar tarda ~0.25 s por viaje y un
+mes de un vehiculo con reparto diario agota el tiempo de espera; los tramos terminan a medianoche local, cuando los
+vehiculos estan parados en la bodega (un viaje que la cruce lo reconstruye la carga: _quitar_trozos)."""
 import time
 from datetime import timedelta
 
 import requests
 
 TRAMO_DIAS = 7
+VIAJES_MAX_DIAS = 7
+TRAMO_VIAJES_DIAS = 7       # Traccar tarda ~0.25 s por viaje: 7 dias de un vehiculo son pocos segundos
+# Medianoche de America/Guayaquil (UTC-5, sin horario de verano) en UTC: borde de los tramos de viajes.
+CORTE_UTC_H = 5
 REINTENTOS = 3
 ESPERA_S = 2.0
 INFORMES = {"positions": "/api/reports/route", "trips": "/api/reports/trips", "stops": "/api/reports/stops"}
@@ -20,6 +27,24 @@ def tramos(desde, hasta, dias=TRAMO_DIAS):
     out, ini = [], desde
     while ini < hasta:
         fin = min(ini + timedelta(days=dias), hasta)
+        out.append((ini, fin))
+        ini = fin
+    return out
+
+
+def tramos_viajes(desde, hasta):
+    """Ventanas de viajes y paradas: una sola si no pasa de VIAJES_MAX_DIAS; si no, tramos de TRAMO_VIAJES_DIAS que
+    terminan a medianoche local (CORTE_UTC_H en UTC), sin huecos."""
+    if desde >= hasta:
+        return []
+    if hasta - desde <= timedelta(days=VIAJES_MAX_DIAS):
+        return [(desde, hasta)]
+    out, ini = [], desde
+    while ini < hasta:
+        fin = (ini + timedelta(days=TRAMO_VIAJES_DIAS)).replace(hour=CORTE_UTC_H, minute=0, second=0, microsecond=0)
+        if fin <= ini:
+            fin += timedelta(days=1)
+        fin = min(fin, hasta)
         out.append((ini, fin))
         ini = fin
     return out
@@ -66,7 +91,7 @@ class TraccarSource:
         for d in devices:
             for clave, ruta in INFORMES.items():
                 inicio = desde if clave == "positions" else desde_viajes
-                partes = tramos(inicio, hasta) if clave == "positions" else ([(inicio, hasta)] if inicio < hasta else [])
+                partes = tramos(inicio, hasta) if clave == "positions" else tramos_viajes(inicio, hasta)
                 for ini, fin in partes:
                     out[clave] += self._get(ruta, deviceId=d["id"], **{"from": self._iso(ini), "to": self._iso(fin)})
         return out

@@ -125,9 +125,9 @@ class Odoo:
         return self._obj.execute_kw(self._base, self._uid, self._clave, modelo, metodo, args, kwargs or {})
 
 
-def leer_rutas(odoo, desde, hasta_excluida=None):
+def leer_rutas(odoo, desde, hasta_excluida=None, version=VERSION_HISTORIAL):
     """Rutas cerradas del historial con fecha en [desde, hoy). Devuelve [(ruta_odoo, ruta_gps, unique_id)]."""
-    dominio = [('optimization_version', '=', VERSION_HISTORIAL), ('state', '=', 'cerrada'),
+    dominio = [('optimization_version', '=', version), ('state', '=', 'cerrada'),
                ('date', '>=', desde.isoformat())]
     if hasta_excluida:
         dominio.append(('date', '>', hasta_excluida.isoformat()))
