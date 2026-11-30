@@ -230,4 +230,4 @@ Si se añaden columnas, hacerlo también con `ALTER TABLE ... ADD COLUMN IF NOT 
 - Vistas nuevas: `v_ml_ventas_geo` y `v_ml_demanda_diaria_zona` (ML) y las `v_bi_*` de `sql/dwh_bi_views.sql` (dashboards; ver `docs/guia_dashboard_web_powerbi.md`).
 - Tablas `ml_evaluacion_modelos`, `ml_unidad_espacial` y `ml_pronostico_demanda`: las escribe el servicio ML.
 - Rol `dwh_ml` (`DWH_ML_PASSWORD`): lee todo el DWH y escribe solo las tablas `ml_*`. Sin clave, `bootstrap` no lo crea.
-- `ETL_TRACCAR_TIMEOUT_S` (30 por defecto): espera por informe de Traccar; súbala con mucho historial GPS.
+- `ETL_TRACCAR_TIMEOUT_S` (120 en compose; 30 sin él): espera por informe de Traccar. Los viajes de una ventana de más de 7 días se piden en tramos de 7 días cortados a medianoche local.

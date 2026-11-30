@@ -280,6 +280,23 @@ SELECT x.lote_id, x.modo, x.estado, x.inicio_utc,
        COALESCE((c.v->>'validos')::int, 0) AS validos,
        COALESCE((c.v->>'rechazados')::int, 0) AS rechazados,
        COALESCE((c.v->>'transformados')::int, 0) AS transformados,
-       COALESCE((c.v->>'cargados')::int, 0) AS cargados
+       COALESCE((c.v->>'cargados')::int, 0) AS cargados,
+       -- filas que se cargaron despues de limpiarlas (nombre normalizado, duplicado reasignado...); columna nueva al
+       -- final: CREATE OR REPLACE solo permite agregar
+       COALESCE((c.v->>'corregidos')::int, 0) AS corregidos
 FROM etl_ejecucion x
 CROSS JOIN LATERAL jsonb_each(x.calidad) AS c(k, v);
+
+-- Rechazos por motivo: una fila por corrida, entidad y motivo (nulos_obligatorios, importe_invalido, duplicado,
+-- relacion_huerfana, salto_gps...). Las correcciones (lo que se limpio y si se cargo) van con tipo = 'corregido'.
+CREATE OR REPLACE VIEW v_bi_etl_rechazos_motivo AS
+SELECT x.lote_id, x.modo, x.estado, x.inicio_utc, c.k AS entidad, m.k AS motivo, m.v::int AS cantidad,
+       'rechazado'::text AS tipo
+FROM etl_ejecucion x
+CROSS JOIN LATERAL jsonb_each(x.calidad) AS c(k, v)
+CROSS JOIN LATERAL jsonb_each_text(COALESCE(c.v->'motivos', '{}'::jsonb)) AS m(k, v)
+UNION ALL
+SELECT x.lote_id, x.modo, x.estado, x.inicio_utc, c.k, m.k, m.v::int, 'corregido'
+FROM etl_ejecucion x
+CROSS JOIN LATERAL jsonb_each(x.calidad) AS c(k, v)
+CROSS JOIN LATERAL jsonb_each_text(COALESCE(c.v->'correcciones', '{}'::jsonb)) AS m(k, v);

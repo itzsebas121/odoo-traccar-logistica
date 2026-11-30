@@ -307,3 +307,16 @@ WHERE (%(desde)s::date IS NULL OR x.inicio_utc::date >= %(desde)s::date)
   AND (%(proc)s::text[] IS NULL OR TRUE)
 GROUP BY c.k
 ORDER BY filas DESC, motivo;
+
+-- name: etl_ultima_limpieza
+-- Lo que limpio la ultima corrida correcta, por entidad y motivo: filas rechazadas (no llegan al DWH) y filas
+-- corregidas (se cargaron despues de limpiarlas: nombre normalizado, duplicado reasignado, cliente completado).
+-- Solo la ultima corrida: cada corrida completa vuelve a revisar todo Odoo, sumar varias contaria dos veces.
+SELECT r.entidad, r.tipo, r.motivo, r.cantidad
+FROM v_bi_etl_rechazos_motivo r
+WHERE r.lote_id = (SELECT max(x.lote_id) FROM etl_ejecucion x
+                   WHERE x.estado = 'ok' AND x.modo <> 'simulate'
+                     AND (%(desde)s::date IS NULL OR x.inicio_utc::date >= %(desde)s::date)
+                     AND (%(hasta)s::date IS NULL OR x.inicio_utc::date <= %(hasta)s::date))
+  AND (%(proc)s::text[] IS NULL OR TRUE)
+ORDER BY r.tipo DESC, r.cantidad DESC, r.entidad, r.motivo;

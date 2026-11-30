@@ -117,7 +117,9 @@ def _poblar(cur):
                                               omitidos, error, calidad) VALUES
         (1,'full',%s,%s,'ok','{"fact_entregas": 4, "fact_rutas": 2}','{"coordenadas_invalidas": 2}','[]',NULL,
          '{"entrega": {"entrada": 6, "duplicados": 0, "validos": 4, "rechazados": 2, "transformados": 4,
-                       "cargados": 4},
+                       "cargados": 4, "motivos": {"coordenadas_invalidas": 2}},
+           "cliente": {"entrada": 3, "duplicados": 0, "validos": 3, "rechazados": 0, "transformados": 3,
+                       "cargados": 3, "corregidos": 1, "correcciones": {"texto_normalizado": 1}},
            "ruta": {"entrada": 2, "duplicados": 0, "validos": 2, "rechazados": 0, "transformados": 2,
                     "cargados": 2}}'),
         (2,'incremental',%s,%s,'error','{}','{"coordenadas_invalidas": 1, "velocidad_anomala": 1}','["traccar"]',

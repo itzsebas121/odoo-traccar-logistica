@@ -22,20 +22,37 @@ ENTIDAD_TRACCAR = {"positions": "posicion", "trips": "recorrido"}
 MAX_ERROR = 2000
 # Parametros de Odoo que, si cambian, obligan a una corrida completa. logistica_demo reescribe create_date/write_date
 # al pasado (_fechar) y anota hasta que dia cargo el historial: lo sembrado queda por detras de la marca de agua.
-PARAMETROS_FULL = ("logistica_demo.historial_hasta",)
+# Lo mismo con los datos erroneos de prueba y el GPS historico (seeds/seed_historico.py): llegan con fechas pasadas.
+PARAMETROS_FULL = ("logistica_demo.historial_hasta", "logistica_demo.errores_version", "logistica_demo.gps_hasta",
+                   "logistica_demo.gps_errores")
+# Primer dia del historial cargado: una corrida completa pide a Traccar desde ese dia (y no solo ETL_TRACCAR_DAYS),
+# para traer el GPS de todo el historial.
+PARAMETRO_DESDE = "logistica_demo.historial_desde"
+# Solo un cambio en el GPS historico pide la ventana larga (Traccar tarda varios minutos en calcular meses de viajes).
+PARAMETROS_GPS = ("logistica_demo.gps_hasta", "logistica_demo.gps_errores")
+
+
+def dias_ventana(dias, now, desde_historial):
+    """Dias de la ventana de Traccar de una corrida completa: los configurados o, si hay historial, desde su
+    primer dia (con un dia de margen)."""
+    try:
+        desde = datetime.strptime(str(desde_historial)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return dias
+    return max(dias, (now.date() - desde).days + 1)
 
 
 def _max(a, b):
     return b if a is None or (b is not None and b > a) else a
 
 
-def parametros_odoo(odoo_src):
-    """{clave: valor} de PARAMETROS_FULL; {} si la fuente no esta o no sabe leer parametros."""
+def parametros_odoo(odoo_src, claves=PARAMETROS_FULL):
+    """{clave: valor} de `claves`; {} si la fuente no esta o no sabe leer parametros."""
     leer = getattr(odoo_src, "parametro", None)
     if leer is None:
         return {}
     valores = {}
-    for clave in PARAMETROS_FULL:
+    for clave in claves:
         try:
             valores[clave] = leer(clave)
         except Exception:   # sin acceso o error transitorio: no decide nada
@@ -43,14 +60,20 @@ def parametros_odoo(odoo_src):
     return valores
 
 
-def motivo_full(scur, parametros):
-    """Texto con los parametros que cambiaron desde la ultima corrida correcta, o None."""
-    cambios = []
+def parametros_cambiados(scur, parametros):
+    """{clave: (antes, ahora)} de los parametros que cambiaron desde la ultima corrida correcta."""
+    cambios = {}
     for clave, valor in parametros.items():
         existe, antes = staging.get_estado(scur, "odoo:" + clave)
         if valor is not None and (not existe or antes != valor):
-            cambios.append("%s: %s -> %s" % (clave, antes, valor))
-    return "; ".join(cambios) or None
+            cambios[clave] = (antes, valor)
+    return cambios
+
+
+def motivo_full(scur, parametros):
+    """Texto con los parametros que cambiaron desde la ultima corrida correcta, o None."""
+    cambios = parametros_cambiados(scur, parametros)
+    return "; ".join("%s: %s -> %s" % (k, a, b) for k, (a, b) in cambios.items()) or None
 
 
 def extract_to_staging(scur, lote, modo, odoo_src, traccar_src, now, dias, extraidos, omitidos, duplicados=None):
@@ -97,7 +120,7 @@ def extract_to_staging(scur, lote, modo, odoo_src, traccar_src, now, dias, extra
 
 def load_dwh(dcur, scur, ctx, odoo, traccar):
     """Fases 2 y 3: transforma y carga. Devuelve las marcas de agua de Traccar (None = no avanza)."""
-    dimensions.load_dimensions(dcur, ctx, odoo, traccar)
+    dimensions.load_dimensions(dcur, ctx, odoo, traccar, scur)
     marcas = {}
     if traccar is not None:
         marcas = {MARCA_POSICIONES: facts.load_posiciones(dcur, scur, ctx, traccar),
@@ -105,9 +128,10 @@ def load_dwh(dcur, scur, ctx, odoo, traccar):
     rutas, paradas = facts.preparar_rutas(scur, ctx, odoo)
     entregas = facts.preparar_entregas(odoo)
     facts.load_rutas(dcur, ctx, odoo, rutas, paradas)
-    facts.load_paradas(dcur, ctx, odoo, rutas, paradas, entregas)
-    facts.load_entregas(dcur, scur, ctx, odoo, rutas, paradas, entregas)
-    facts.load_ventas(dcur, scur, ctx, odoo, entregas)
+    # entregas antes que paradas: una parada cuya entrega se rechazo queda huerfana
+    cargadas = facts.load_entregas(dcur, scur, ctx, odoo, rutas, paradas, entregas)
+    facts.load_paradas(dcur, scur, ctx, odoo, rutas, paradas, entregas, cargadas)
+    facts.load_ventas(dcur, scur, ctx, odoo, entregas, cargadas)
     facts.medir_rutas(dcur, ctx)
     conductor_de_vehiculo = {ctx.vehiculo[vid]: ctx.conductor.get(cid)
                              for vid, cid in ctx.conductor_de_vehiculo.items() if vid in ctx.vehiculo}
@@ -149,11 +173,14 @@ def run_etl(stg_conn, dwh_conn, modo, odoo_src, traccar_src, now=None, dias=None
     try:
         scur = stg_conn.cursor()
         parametros = parametros_odoo(odoo_src)
-        if modo == "incremental":
-            motivo = motivo_full(scur, parametros)
-            if motivo:
-                modo = "full"
-                conteos["motivo_full"] = motivo
+        cambios = parametros_cambiados(scur, parametros)
+        if cambios:
+            modo = "full"
+            conteos["motivo_full"] = motivo_full(scur, parametros)
+        if set(cambios) & set(PARAMETROS_GPS):
+            # se cargo GPS historico: la ventana de Traccar va desde el inicio del historial (las corridas
+            # completas de cada dia siguen con ETL_TRACCAR_DAYS)
+            dias = dias_ventana(dias, now, parametros_odoo(odoo_src, (PARAMETRO_DESDE,)).get(PARAMETRO_DESDE))
         lote, inicio = staging.new_lote(scur, modo)
         stg_conn.commit()  # el lote existe aunque la corrida falle
         try:
