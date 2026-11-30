@@ -81,7 +81,9 @@ class TestTablero(TransactionCase):
     def test_menus_y_accion(self):
         accion = self.env.ref('logistica_tablero.action_tablero_indicadores')
         self.assertEqual(accion.tag, 'logistica_tablero.tablero')
-        # Los indicadores estan dentro de la app Tableros; Logistica -> Indicadores abre esa app.
+        # Logistica -> Indicadores abre el tablero propio dentro de Logistica, no la app Tableros de Odoo.
         menu = self.env.ref('logistica_tablero.menu_tablero_indicadores_logistica')
-        self.assertEqual(menu.action, self.env.ref('spreadsheet_dashboard.ir_actions_dashboard_action'))
+        self.assertEqual(menu.action, accion)
+        self.assertEqual(menu.parent_id, self.env.ref('logistica_base.menu_logistica_root'))
+        self.assertNotEqual(menu.action, self.env.ref('spreadsheet_dashboard.ir_actions_dashboard_action'))
         self.assertFalse(self.env.ref('logistica_tablero.menu_tablero_indicadores_dashboards', raise_if_not_found=False))
