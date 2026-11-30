@@ -35,7 +35,7 @@ MAX_EN_CURSO = timedelta(hours=12)
 def _rechazar(scur, ctx, entidad, fuente_id, motivo, payload):
     staging.reject(scur, ctx.lote_id, entidad, fuente_id, motivo, payload)
     ctx.rechazados[motivo] = ctx.rechazados.get(motivo, 0) + 1
-    ctx.rechazado(entidad)
+    ctx.rechazado(entidad, motivo=motivo)
 
 
 def procedencia_pedido(pedido, prefijos=None):
@@ -82,7 +82,8 @@ def load_posiciones(dcur, scur, ctx, traccar):
     unicas = n.dedupe(crudas, key=lambda x: (x["device"], x["id"] if x["id"] is not None else x["time"]))
     ctx.entrada("posicion", len(crudas))
     ctx.duplicados("posicion", len(crudas) - len(unicas))
-    for p in unicas:
+    ultimo = {}     # dispositivo -> ultima posicion aceptada (para detectar saltos del GPS)
+    for p in sorted(unicas, key=lambda x: (str(x["device"]), x["time"] is None, x["time"] or ctx.now)):
         fid = "pos:%s:%s" % (p["device"], p["id"] if p["id"] is not None
                              else p["time"].isoformat() if p["time"] else "?")
         motivo = q.check_position(p, ctx.now)
@@ -90,9 +91,12 @@ def load_posiciones(dcur, scur, ctx, traccar):
             marca = _max(marca, p["time"])     # lo rechazado tambien cuenta como visto: no se vuelve a pedir
         if motivo is None and p["device"] not in ctx.dispositivo:
             motivo = "dispositivo_sin_vehiculo"
+        if motivo is None and q.es_salto(ultimo.get(p["device"]), p):
+            motivo = "salto_gps"
         if motivo:
             _rechazar(scur, ctx, "posicion", fid, motivo, p)
             continue
+        ultimo[p["device"]] = p
         ctx.valido("posicion")
         filas.append((ctx.dispositivo[p["device"]][0], ensure_tiempo(dcur, ctx, p["time"]), p["time"], p["lat"],
                       p["lon"], p["speed_kmh"], fid, ctx.lote_id))
@@ -241,7 +245,7 @@ def preparar_rutas(scur, ctx, odoo):
         if motivo:
             _rechazar(scur, ctx, "parada", p.get("id"), motivo, p)
             continue
-        ctx.valido("parada")
+        v["crudo"] = p
         paradas[v["id"]] = v
     return rutas, paradas
 
@@ -308,15 +312,20 @@ def medir_rutas(dcur, ctx):
            WHERE r2.sk = r.sk""", {"now": ctx.now})
 
 
-def load_paradas(dcur, ctx, odoo, rutas, paradas, entregas):
-    """fact_paradas: una fila por parada, con sus tiempos."""
+def load_paradas(dcur, scur, ctx, odoo, rutas, paradas, entregas, entregas_cargadas=None):
+    """fact_paradas: una fila por parada, con sus tiempos. Una parada cuya ruta o entrega se rechazo (o ya no
+    existe) queda huerfana: se rechaza como relacion_huerfana."""
     if odoo.get("logistica.ruta.parada") is None:
         return
     cargadas = []
     for p in paradas.values():
         ruta = rutas.get(p["ruta_id"])
-        if ruta is None:        # su ruta fue rechazada o ya no existe
+        entrega_ok = entregas_cargadas is None or p["entrega_id"] in entregas_cargadas
+        if ruta is None or not entrega_ok:
+            _rechazar(scur, ctx, "parada", p["id"], "relacion_huerfana",
+                      dict(p.get("crudo") or {}, falta="ruta" if ruta is None else "entrega"))
             continue
+        ctx.valido("parada")
         ent = entregas.get(p["entrega_id"]) or {}
         conductor = ruta["conductor_id"] or ctx.conductor_de_vehiculo.get(ruta["vehiculo_id"])
         dcur.execute(
@@ -360,7 +369,7 @@ def preparar_entregas(odoo):
 def load_entregas(dcur, scur, ctx, odoo, rutas, paradas, entregas):
     """fact_entregas: una fila por entrega, con su resultado, su ruta vigente y si se cumplio lo planificado."""
     if odoo.get("logistica.entrega") is None:
-        return
+        return None
     # parada vigente de cada entrega: la mas reciente en una ruta que cuente como intento
     paradas_de = {}
     for p in sorted(paradas.values(), key=lambda x: x["id"]):
@@ -393,7 +402,14 @@ def load_entregas(dcur, scur, ctx, odoo, rutas, paradas, entregas):
                     completado = n.parse_ts(ev.get("event_time")) or completado
                 motivo = motivo or n.texto(ev.get("failure_reason"))
         problema = q.check_entrega(dict(id=e["id"], lat=e["lat"], lon=e["lon"], inicio_ruta=inicio_ruta,
-                                        completado=completado))
+                                        completado=completado, estado=e["estado"]))
+        pedido = pedidos.get(e["pedido_id"])
+        if problema is None and (pedido is None or pedido.get("state") == "cancel"):
+            problema = "relacion_huerfana"      # de un pedido que no existe o que se anulo
+        cliente_id = e["cliente_id"]
+        if problema is None and cliente_id is None and n.m2o_id(pedido.get("partner_id")) is not None:
+            cliente_id = n.m2o_id(pedido.get("partner_id"))     # sin destinatario: el cliente de su pedido
+            ctx.corregido("entrega", "cliente_desde_pedido")
         if problema is not None:
             _rechazar(scur, ctx, "entrega", e["id"], problema, e["crudo"])
             continue
@@ -422,7 +438,7 @@ def load_entregas(dcur, scur, ctx, odoo, rutas, paradas, entregas):
                  estado_odoo=EXCLUDED.estado_odoo, creado_utc=EXCLUDED.creado_utc,
                  limite_plan_utc=EXCLUDED.limite_plan_utc, a_tiempo=EXCLUDED.a_tiempo, intentos=EXCLUDED.intentos,
                  procedencia=EXCLUDED.procedencia, lote_id=EXCLUDED.lote_id""",
-            (ctx.cliente.get(e["cliente_id"]), ctx.vehiculo.get(vehiculo_id), ctx.conductor.get(conductor_id),
+            (ctx.cliente.get(cliente_id), ctx.vehiculo.get(vehiculo_id), ctx.conductor.get(conductor_id),
              ensure_tiempo(dcur, ctx, completado or planificado or e["creado"]), ctx.zona(e["lat"], e["lon"]),
              e["id"], ruta_id, resultado, motivo, planificado, completado, e["pedido_id"], e["estado"], e["creado"],
              limite, a_tiempo, len(intentos), procedencia_pedido(pedidos.get(e["pedido_id"]), prefijos), ctx.lote_id))
@@ -430,6 +446,7 @@ def load_entregas(dcur, scur, ctx, odoo, rutas, paradas, entregas):
         ctx.transformado("entrega")
         ctx.contar("fact_entregas")
     _podar(dcur, "fact_entregas", "entrega_id_odoo", cargadas)
+    return set(cargadas)
 
 
 # La ubicacion de un pedido se guarda en fact_ventas con la precision de Odoo (7 decimales, ~1 cm): el mapa del
@@ -452,14 +469,48 @@ def ubicacion_venta(pedido, entrega, partner):
     return None, None
 
 
-def load_ventas(dcur, scur, ctx, odoo, entregas):
+# Dos pedidos del mismo cliente con las mismas lineas y a menos de esto uno del otro son el mismo pedido enviado
+# dos veces (doble clic, reintento del navegador): se queda el primero.
+VENTANA_DUPLICADO = timedelta(minutes=3)
+
+
+def pedidos_duplicados(pedidos, lineas, alias_cliente=None, alias_producto=None):
+    """Ids de los pedidos confirmados que repiten a otro anterior (mismo cliente, mismas lineas, pocos minutos)."""
+    alias_cliente, alias_producto = alias_cliente or {}, alias_producto or {}
+    contenido = {}
+    for linea in lineas:
+        if linea.get("display_type"):
+            continue
+        pid = n.m2o_id(linea.get("product_id"))
+        contenido.setdefault(n.m2o_id(linea.get("order_id")), []).append(
+            (alias_producto.get(pid, pid) or 0, n.numero(linea.get("product_uom_qty")) or 0.0))
+    grupos = {}
+    for o in pedidos.values():
+        fecha = n.parse_ts(o.get("date_order"))
+        if o.get("state") not in PEDIDOS_VENTA or fecha is None or not contenido.get(o["id"]):
+            continue
+        cid = n.m2o_id(o.get("partner_id"))
+        clave = (alias_cliente.get(cid, cid), tuple(sorted(contenido[o["id"]])))
+        grupos.setdefault(clave, []).append((fecha, o["id"]))
+    repetidos = set()
+    for lista in grupos.values():
+        lista.sort()
+        for (f0, _a), (f1, b) in zip(lista, lista[1:]):
+            if f1 - f0 <= VENTANA_DUPLICADO:
+                repetidos.add(b)
+    return repetidos
+
+
+def load_ventas(dcur, scur, ctx, odoo, entregas, entregas_cargadas=None):
     """fact_ventas: una fila por linea de producto de un pedido confirmado."""
     if odoo.get("sale.order.line") is None or odoo.get("sale.order") is None:
         return
     pedidos = {o["id"]: o for o in odoo["sale.order"]}
     clientes = {p["id"]: p for p in odoo.get("res.partner") or []}
-    entrega_de = {e["pedido_id"]: e for e in entregas.values() if e["pedido_id"] is not None}
+    entrega_de = {e["pedido_id"]: e for e in entregas.values() if e["pedido_id"] is not None
+                  and (entregas_cargadas is None or e["id"] in entregas_cargadas)}
     prefijos = config.prefijos_simulados()
+    repetidos = pedidos_duplicados(pedidos, odoo["sale.order.line"], ctx.alias_cliente, ctx.alias_producto)
     cargadas = []
     for linea in odoo["sale.order.line"]:
         if linea.get("display_type"):      # secciones y notas: no son venta
@@ -468,10 +519,14 @@ def load_ventas(dcur, scur, ctx, odoo, entregas):
         if pedido is None or pedido.get("state") not in PEDIDOS_VENTA:
             continue                       # borrador, cotizacion o cancelado: no es un rechazo, aun no es venta
         ctx.entrada("venta", 1)
+        lat_pedido, lon_pedido = n.coordenada(pedido.get("delivery_latitude"), pedido.get("delivery_longitude"))
         v = dict(id=linea.get("id"), pedido_id=pedido["id"], producto_id=n.m2o_id(linea.get("product_id")),
                  cantidad=n.numero(linea.get("product_uom_qty")), precio=n.numero(linea.get("price_unit")),
-                 subtotal=n.numero(linea.get("price_subtotal")), total=n.numero(linea.get("price_total")))
-        motivo = q.check_venta(v)
+                 subtotal=n.numero(linea.get("price_subtotal")), total=n.numero(linea.get("price_total")),
+                 fecha=n.parse_ts(pedido.get("date_order")), lat=lat_pedido, lon=lon_pedido)
+        motivo = q.check_venta(v, ctx.now)
+        if motivo is None and pedido["id"] in repetidos:
+            motivo = "duplicado"
         if motivo:
             _rechazar(scur, ctx, "venta", linea.get("id"), motivo, linea)
             continue

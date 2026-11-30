@@ -21,6 +21,12 @@ cat <<EOF > /opt/traccar/conf/traccar.xml
     <!-- Receptor GPS para Traccar Client (Protocolo OsmAnd) -->
     <entry key='osmand.port'>5055</entry>
 
+    <!-- Informes de viajes y paradas calculados SIEMPRE con las posiciones. Por defecto, para ventanas de mas de un
+         dia Traccar usa sus eventos deviceMoving/deviceStopped, que no existen para posiciones llegadas con fecha
+         anterior a la ultima del equipo (GPS que sube tarde lo guardado sin cobertura, o el historial que carga
+         seeds/seed_historico.py): esos viajes desaparecian del informe y del DWH. -->
+    <entry key='report.fastThreshold'>315360000</entry>
+
     <!-- Nivel de logging -->
     <entry key='logger.level'>info</entry>
 

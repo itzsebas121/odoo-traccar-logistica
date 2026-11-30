@@ -191,6 +191,13 @@ def create_app(model_dir=None, analisis_dir=None) -> FastAPI:
             fila = prods[prods["producto_sk"] == local]
         else:
             fila = prods[prods["producto_id_odoo"] == body.producto_id]
+        if fila.empty and pred is not None and pred.get("productos") is not None:
+            # producto que el modelo no vio, pero con ventas en este servidor: el pronostico del servidor lo incluye
+            nuevos = pred["productos"]
+            if body.producto_sk is not None:
+                fila = nuevos[nuevos["producto_sk"] == local]
+            else:
+                fila = nuevos[nuevos["producto_id_odoo"] == body.producto_id]
         if fila.empty:
             raise HTTPException(404, "El producto no tiene ventas en el historico del modelo")
         fila = fila.iloc[0]
@@ -210,7 +217,10 @@ def create_app(model_dir=None, analisis_dir=None) -> FastAPI:
                      "p10": round(float(r.p10), 2), "p90": round(float(r.p90), 2)} for r in serie.itertuples()]
         centro = next((u for u in (pred or paq)["unidades"] if u["unidad_id"] == unidad), None)
         return {
-            "producto_sk": int(fila["producto_sk"]), "producto_id": int(fila["producto_id_odoo"]),
+            # un producto nuevo tiene clave negativa en el modelo: se devuelve la de este DWH
+            "producto_sk": int(fila["producto_sk"]) if int(fila["producto_sk"]) >= 0
+            else int((pred or {}).get("a_servidor", {}).get(int(fila["producto_sk"]), -int(fila["producto_sk"]))),
+            "producto_id": int(fila["producto_id_odoo"]),
             "producto": fila["producto"], "categoria": fila["categoria"],
             "unidad_espacial": paq["unidad"], "unidad_id": unidad,
             "centro": None if centro is None else {"lat": centro["centro_lat"], "lon": centro["centro_lon"]},

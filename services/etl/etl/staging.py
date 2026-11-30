@@ -12,7 +12,7 @@ TRACCAR_ENDPOINTS = {"devices": "devices", "positions": "reports/route", "trips"
 # Campos que cambian sin que cambie el registro (no cuentan para decidir si hay una version nueva).
 VOLATILES = ("write_date", "__last_update")
 # Entidades de Odoo: se reevaluan completas en cada corrida, asi que un rechazo no repetido esta resuelto.
-ENTIDADES_ODOO = ("ruta", "parada", "entrega", "venta")
+ENTIDADES_ODOO = ("ruta", "parada", "entrega", "venta", "cliente", "producto")
 
 
 def _dump(x):

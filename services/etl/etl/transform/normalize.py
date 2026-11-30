@@ -1,5 +1,6 @@
 """Normalizacion: unidades, fechas a UTC y valores de Odoo (XML-RPC). Funciones puras, sin base de datos."""
 import math
+import unicodedata
 from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
 
@@ -67,6 +68,45 @@ def texto(v):
         return None
     s = str(v).strip()
     return s or None
+
+
+def limpiar_nombre(v):
+    """Nombre propio o de ciudad: sin espacios de mas y, si viene todo en mayusculas o todo en minusculas, con
+    mayuscula inicial en cada palabra ("  MARIA   lopez " -> "Maria Lopez"; "Ambato" no cambia). None si vacio."""
+    s = texto(v)
+    if s is None:
+        return None
+    s = " ".join(s.split())
+    clases = {_clase_palabra(p) for p in s.split(" ")} - {None}
+    # Todo en mayusculas o todo en minusculas, una palabra con mayusculas salteadas ("AmBaTo") o palabras en
+    # mayusculas mezcladas con otras en minusculas ("ANA lucia"). "Banco BCE" o "Cafeteria de la Huerta" no cambian.
+    if clases in ({"mayus"}, {"minus"}) or "mixta" in clases or {"mayus", "minus"} <= clases:
+        s = " ".join(p[:1].upper() + p[1:].lower() for p in s.split(" "))
+    return s
+
+
+def _clase_palabra(p):
+    letras = [c for c in p if c.isalpha()]
+    if not letras:
+        return None
+    if len(letras) == 1:
+        return "mayus" if letras[0].isupper() else "minus"
+    if all(c.isupper() for c in letras):
+        return "mayus"
+    if all(c.islower() for c in letras):
+        return "minus"
+    if letras[0].isupper() and all(c.islower() for c in letras[1:]):
+        return "capital"
+    return "mixta"
+
+
+def clave_nombre(v):
+    """Clave de comparacion de un nombre: minusculas, sin tildes y sin espacios de mas. None si vacio."""
+    s = texto(v)
+    if s is None:
+        return None
+    s = unicodedata.normalize("NFD", " ".join(s.lower().split()))
+    return "".join(c for c in s if unicodedata.category(c) != "Mn") or None
 
 
 def numero(v):

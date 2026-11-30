@@ -5,6 +5,7 @@ Todo es idempotente: productos por código, clientes por referencia, pedidos por
 (``client_order_ref``) y el historial por días ya procesados. El historial se procesa por lotes de días para no
 superar el tiempo máximo de una petición de Odoo.
 """
+import json
 import math
 import random
 from datetime import date, datetime, time, timedelta
@@ -18,8 +19,15 @@ PARAM_DESPLAZAMIENTO = 'logistica_demo.historial_desplazamiento_dias'
 PARAM_MODELO = 'logistica_demo.modelo_cobro'
 MODELO_COBRO = 'contado'                 # venta directa: se paga al pedir; no hay crédito ni cuentas por cobrar
 PARAM_VERSION = 'logistica_demo.version_datos'
+PARAM_DESDE = 'logistica_demo.historial_desde'      # primer dia del historial (el ETL amplia su ventana de GPS)
+PARAM_PREFIJO = 'logistica_demo.historial_prefijo'  # prefijo de client_order_ref del historial cargado
+PARAM_ERRORES = 'logistica_demo.errores_version'    # version de los datos erroneos inyectados (idempotencia)
+PARAM_ERRORES_DETALLE = 'logistica_demo.errores_inyectados'
 PREFIJO_HISTORIAL = 'H-'
 PREFIJOS_DEMO = ('H-', 'HOY-')            # pedidos que genera la demo (historial y pedidos de hoy)
+PREFIJO_ERROR = 'ERR-'                   # pedidos con datos erroneos a proposito (prueba del ETL)
+REF_CLIENTE_ERROR = 'CLHERR-'
+MARCA_ERROR = 'seed-error'               # origin de los pedidos y description de los productos erroneos
 FACTOR_VIAL = 1.35                       # distancia por calle frente a la recta
 
 
@@ -66,6 +74,11 @@ class LogisticaDemo(models.AbstractModel):
             config.coverage_radius_km = datos['cobertura_km']
         resumen['retirados'] = self._retirar(env, datos.get('retirar') or {})
         return resumen
+
+    @api.model
+    def cargar_clientes(self, clientes):
+        """Solo los clientes (por referencia), sin tocar empresa, catalogo ni contabilidad."""
+        return self._clientes(self._env(), clientes)
 
     @api.model
     def productos_sin_imagen(self, codigos):
@@ -286,6 +299,7 @@ class LogisticaDemo(models.AbstractModel):
         icp.set_param(PARAM_MODELO, MODELO_COBRO)
         icp.set_param(PARAM_VERSION, version)
         params = datos['historial']
+        icp.set_param(PARAM_PREFIJO, params.get('prefijo') or PREFIJO_HISTORIAL)
         desplazamiento = icp.get_param(PARAM_DESPLAZAMIENTO)
         if not desplazamiento:
             # El historial termina ayer: se desplaza por semanas completas para conservar los días de la semana.
@@ -300,6 +314,8 @@ class LogisticaDemo(models.AbstractModel):
         hecho = date.fromisoformat(hecho) if hecho else None
         dias = [desde + timedelta(days=i) for i in range((hasta - desde).days + 1)]
         dias = [d for d in dias if d.weekday() != 6 and (hecho is None or d > hecho)]
+        if not icp.get_param(PARAM_DESDE):
+            icp.set_param(PARAM_DESDE, desde.isoformat())
         lote = dias[:max_dias]
         contexto = {'desplazamiento': desplazamiento, 'hasta': hasta}
         for dia in lote:
@@ -310,8 +326,15 @@ class LogisticaDemo(models.AbstractModel):
     def _clientes_del_dia(self, dia, datos, contexto, rnd):
         elegidos = []
         segmentos = datos['segmentos']
-        inicio = date.fromisoformat(datos['historial']['desde']) + contexto['desplazamiento']
+        params = datos['historial']
+        inicio = date.fromisoformat(params['desde']) + contexto['desplazamiento']
         semana = (dia - inicio).days // 7
+        # Estacionalidad: crecimiento suave a lo largo del historial y mas compras en los dias de pago (quincena y
+        # fin de mes). Con los valores por defecto (0 y 1) no cambia nada.
+        total = max(1, (contexto['hasta'] - inicio).days)
+        factor = 1.0 + float(params.get('tendencia') or 0.0) * (dia - inicio).days / total
+        if dia.day in (14, 15, 16, 28, 29, 30, 31, 1, 2):
+            factor *= float(params.get('factor_quincena') or 1.0)
         for c in datos['clientes']:
             seg = segmentos.get(c['segmento']) or {}
             if not seg.get('probabilidad') or c.get('latitud') is None:
@@ -326,7 +349,7 @@ class LogisticaDemo(models.AbstractModel):
                 cada = seg.get('cada_semanas') or 1
                 desfase = sum(map(ord, c['ref'])) % cada
                 toca = dia.weekday() == c['dia_preferido'] and semana % cada == desfase
-            if toca and rnd.random() < seg['probabilidad']:
+            if toca and rnd.random() < min(1.0, seg['probabilidad'] * factor):
                 elegidos.append(c)
         return elegidos
 
@@ -353,9 +376,14 @@ class LogisticaDemo(models.AbstractModel):
 
     def _dia_historial(self, env, dia, datos, contexto):
         params = datos['historial']
+        prefijo = params.get('prefijo') or PREFIJO_HISTORIAL
+        version_ruta = params.get('version_ruta') or 'historial-demo'
+        facturar = params.get('facturar', True)
         rnd = random.Random(f"{params['semilla']}-{dia.isoformat()}")
-        productos = {p.default_code: p for p in env['product.product'].search([('default_code', '!=', False)])}
-        partners = {p.ref: p for p in env['res.partner'].search([('ref', 'like', 'CLI-')])}
+        productos = {p.default_code: p for p in env['product.product'].search(
+            [('default_code', '!=', False), ('description_sale', '!=', MARCA_ERROR)], order='id desc')}
+        partners = {p.ref: p for p in env['res.partner'].search(
+            [('ref', '=like', (params.get('prefijo_clientes') or 'CLI-') + '%')])}
         dia_pedido = dia - timedelta(days=2 if dia.weekday() == 0 else 1)
         Entrega = env['logistica.entrega']
         Evento = env['logistica.entrega.evento']
@@ -365,7 +393,7 @@ class LogisticaDemo(models.AbstractModel):
         horas_pedido = {}
         nuevos = Entrega
         for n, cliente in enumerate(self._clientes_del_dia(dia, datos, contexto, rnd), start=1):
-            referencia = f'{PREFIJO_HISTORIAL}{dia:%Y%m%d}-{n:02d}'
+            referencia = f'{prefijo}{dia:%Y%m%d}-{n:02d}'
             if env['sale.order'].search_count([('client_order_ref', '=', referencia)]):
                 continue
             partner = partners.get(cliente['ref'])
@@ -376,13 +404,14 @@ class LogisticaDemo(models.AbstractModel):
             pedido = env['sale.order'].create({
                 'partner_id': partner.id, 'client_order_ref': referencia, 'order_line': lineas,
                 'delivery_latitude': cliente['latitud'], 'delivery_longitude': cliente['longitud'],
-                'delivery_zone': cliente.get('zona') or 'otra',
+                'delivery_zone': cliente.get('zona') or 'otra', 'origin': params.get('origen') or False,
             })
             pedido.action_confirm()
             pedido.write({'date_order': hora})
             self._fechar(env, 'sale_order', pedido.ids, hora)
             self._fechar_mensajes(env, 'sale.order', pedido.ids, hora)
-            self._facturar_y_cobrar(env, pedido, dia_pedido, hora + timedelta(minutes=2), rnd)
+            if facturar:
+                self._facturar_y_cobrar(env, pedido, dia_pedido, hora + timedelta(minutes=2), rnd)
             entrega = pedido.logistica_entrega_ids[:1]
             if entrega.state == 'en_preparacion':
                 entrega.action_marcar_preparado()
@@ -394,7 +423,7 @@ class LogisticaDemo(models.AbstractModel):
         rutas_activas = env['logistica.ruta.parada'].search(
             [('route_id.state', 'in', ('borrador', 'planificada', 'carga_confirmada', 'en_recorrido'))]).entrega_id
         reprogramadas = Entrega.search([
-            ('state', '=', 'preparado'), ('sale_order_id.client_order_ref', '=like', PREFIJO_HISTORIAL + '%'),
+            ('state', '=', 'preparado'), ('sale_order_id.client_order_ref', '=like', prefijo + '%'),
             ('id', 'not in', nuevos.ids), ('id', 'not in', rutas_activas.ids)])
         entregas = nuevos | reprogramadas
         if not entregas:
@@ -424,7 +453,7 @@ class LogisticaDemo(models.AbstractModel):
                 actual = (siguiente.latitude, siguiente.longitude)
             ruta = env['logistica.ruta'].create({
                 'date': dia, 'bodega_id': bodega.id, 'vehicle_id': vehiculo.id, 'driver_id': vehiculo.driver_id.id,
-                'optimization_version': 'historial-demo', 'distance_source': 'estimado_haversine',
+                'optimization_version': version_ruta, 'distance_source': 'estimado_haversine',
                 'stop_ids': [(0, 0, {'entrega_id': e.id, 'sequence': i}) for i, e in enumerate(secuencia, start=1)],
             })
             salida = _utc(dia, params['hora_salida'] + rnd.uniform(0, 0.5))
@@ -499,7 +528,9 @@ class LogisticaDemo(models.AbstractModel):
     def reiniciar_historial(self):
         """Borra el historial de demostración (pedidos H-*, sus facturas, pagos, entregas y rutas) para regenerarlo."""
         env = self._env()
-        dominio = ['|'] * (len(PREFIJOS_DEMO) - 1) + [('client_order_ref', '=like', p + '%') for p in PREFIJOS_DEMO]
+        icp = env['ir.config_parameter']
+        prefijos = set(PREFIJOS_DEMO) | {icp.get_param(PARAM_PREFIJO) or PREFIJO_HISTORIAL}
+        dominio = ['|'] * (len(prefijos) - 1) + [('client_order_ref', '=like', p + '%') for p in sorted(prefijos)]
         pedidos = env['sale.order'].search(dominio)
         facturas = pedidos.invoice_ids
         pagos = facturas._get_reconciled_payments()
@@ -522,10 +553,297 @@ class LogisticaDemo(models.AbstractModel):
         for pedido in pedidos:
             pedido._action_cancel()
         pedidos.unlink()
-        icp = env['ir.config_parameter']
-        for clave in (PARAM_HASTA, PARAM_DESPLAZAMIENTO):
+        for clave in (PARAM_HASTA, PARAM_DESPLAZAMIENTO, PARAM_DESDE):
             icp.set_param(clave, False)
         return {'pedidos': len(pedidos), 'facturas': len(facturas), 'pagos': len(pagos), 'rutas': len(rutas)}
+
+    # ------------------------------------------------------------------ datos erroneos (prueba del ETL)
+    # Cada tipo crea registros con un defecto que el ETL debe detectar. Lo que el ORM no permite (cantidades
+    # negativas en un pedido confirmado, coordenadas imposibles, estados desconocidos, nombres vacios) se deja por
+    # SQL, igual que las fechas del historial. Todo queda marcado (pedidos ERR-*, origin seed-error, clientes
+    # CLHERR-*, productos con description_sale seed-error) para poder borrarlo con limpiar_errores().
+    TIPOS_ERROR = (
+        'cantidad_cero', 'cantidad_negativa', 'precio_negativo', 'importe_inconsistente',
+        'fecha_futura', 'coordenadas_fuera_rango', 'pedido_duplicado', 'entrega_sin_cliente',
+        'entrega_pedido_anulado', 'estado_invalido', 'ruta_fechas_invertidas', 'ruta_km_negativo',
+        'cliente_duplicado', 'cliente_sin_nombre', 'texto_sucio', 'producto_duplicado',
+    )
+
+    @api.model
+    def inyectar_errores(self, spec):
+        """spec: {'version', 'semilla', 'desde', 'hasta' (ISO), 'prefijo_clientes', 'tipos': {tipo: cantidad}}.
+
+        Idempotente por version: si ya se inyecto esa version no hace nada; si es otra, borra lo anterior y vuelve
+        a inyectar. Devuelve {'version', 'omitido', 'registros': [{tipo, pedido, entrega, ruta, cliente, producto}]}."""
+        env = self._env()
+        icp = env['ir.config_parameter']
+        version = str(spec.get('version') or 1)
+        if icp.get_param(PARAM_ERRORES) == version:
+            return {'version': version, 'omitido': True, 'registros': []}
+        self.limpiar_errores()
+        rnd = random.Random(f"{spec.get('semilla', 0)}-errores-{version}")
+        desde, hasta = date.fromisoformat(spec['desde']), date.fromisoformat(spec['hasta'])
+        dias = [desde + timedelta(days=i) for i in range((hasta - desde).days + 1)]
+        dias = [d for d in dias if d.weekday() != 6]
+        productos = env['product.product'].search(
+            [('default_code', '!=', False), ('sale_ok', '=', True), ('active', '=', True),
+             ('description_sale', '!=', MARCA_ERROR)], order='id')
+        clientes = env['res.partner'].search(
+            [('ref', '=like', (spec.get('prefijo_clientes') or 'CLI-') + '%'),
+             ('delivery_latitude', '!=', 0)], order='id')
+        if not productos or not clientes:
+            raise UserError(_('Faltan productos o clientes del historial para inyectar errores.'))
+        registros = []
+        contador = 0
+        for tipo in self.TIPOS_ERROR:
+            for _i in range(int((spec.get('tipos') or {}).get(tipo) or 0)):
+                contador += 1
+                contexto = {'rnd': rnd, 'dia': rnd.choice(dias), 'n': contador, 'productos': productos,
+                            'cliente': clientes[rnd.randrange(len(clientes))]}
+                registro = getattr(self, '_error_' + tipo)(env, contexto)
+                registro['tipo'] = tipo
+                registros.append(registro)
+        env['sale.order'].invalidate_model()
+        env['sale.order.line'].invalidate_model()
+        env['logistica.entrega'].invalidate_model()
+        env['logistica.ruta'].invalidate_model()
+        env['res.partner'].invalidate_model()
+        icp.set_param(PARAM_ERRORES, version)
+        icp.set_param(PARAM_ERRORES_DETALLE, json.dumps(registros))
+        return {'version': version, 'omitido': False, 'registros': registros}
+
+    @api.model
+    def limpiar_errores(self):
+        """Borra todo lo que creo inyectar_errores (por SQL: son registros con defectos que el ORM rechazaria)."""
+        env = self._env()
+        cr = env.cr
+        cr.execute("SELECT id FROM sale_order WHERE client_order_ref LIKE %s OR origin = %s",
+                   (PREFIJO_ERROR + '%', MARCA_ERROR))
+        pedidos = tuple(r[0] for r in cr.fetchall())
+        resumen = {'pedidos': len(pedidos), 'clientes': 0, 'productos': 0, 'rutas': 0}
+        if pedidos:
+            cr.execute("SELECT id FROM logistica_entrega WHERE sale_order_id IN %s", (pedidos,))
+            entregas = tuple(r[0] for r in cr.fetchall()) or (0,)
+            cr.execute("SELECT DISTINCT route_id FROM logistica_ruta_parada WHERE entrega_id IN %s", (entregas,))
+            rutas = tuple(r[0] for r in cr.fetchall()) or (0,)
+            resumen['rutas'] = len([r for r in rutas if r])
+            cr.execute("DELETE FROM logistica_entrega_evento WHERE entrega_id IN %s OR route_id IN %s",
+                       (entregas, rutas))
+            cr.execute("DELETE FROM logistica_ruta_parada WHERE route_id IN %s OR entrega_id IN %s", (rutas, entregas))
+            cr.execute("UPDATE logistica_entrega SET route_id = NULL, ruta_id = NULL WHERE id IN %s", (entregas,))
+            cr.execute("DELETE FROM logistica_ruta WHERE id IN %s", (rutas,))
+            cr.execute("DELETE FROM logistica_entrega WHERE id IN %s", (entregas,))
+            cr.execute("DELETE FROM mail_message WHERE model = 'sale.order' AND res_id IN %s", (pedidos,))
+            cr.execute("DELETE FROM sale_order_line WHERE order_id IN %s", (pedidos,))
+            cr.execute("DELETE FROM sale_order WHERE id IN %s", (pedidos,))
+        # description_sale es traducible (jsonb {idioma: texto}): se busca la marca en cualquier idioma
+        cr.execute("SELECT id FROM product_template WHERE description_sale::text LIKE %s", ('%"' + MARCA_ERROR + '"%',))
+        plantillas = tuple(r[0] for r in cr.fetchall())
+        if plantillas:
+            cr.execute("DELETE FROM product_product WHERE product_tmpl_id IN %s", (plantillas,))
+            cr.execute("DELETE FROM product_template WHERE id IN %s", (plantillas,))
+            resumen['productos'] = len(plantillas)
+        cr.execute("SELECT id FROM res_partner WHERE ref LIKE %s", (REF_CLIENTE_ERROR + '%',))
+        partners = tuple(r[0] for r in cr.fetchall())
+        if partners:
+            cr.execute("DELETE FROM res_partner WHERE id IN %s", (partners,))
+            resumen['clientes'] = len(partners)
+        for modelo in ('sale.order', 'sale.order.line', 'logistica.entrega', 'logistica.ruta', 'logistica.ruta.parada',
+                       'logistica.entrega.evento', 'product.product', 'product.template', 'res.partner'):
+            env[modelo].invalidate_model()
+        icp = env['ir.config_parameter']
+        icp.set_param(PARAM_ERRORES, False)
+        icp.set_param(PARAM_ERRORES_DETALLE, False)
+        return resumen
+
+    # Ayudantes de los tipos de error
+    def _pedido_error(self, env, ctx, partner=None, lineas=None, hora=None, sufijo=''):
+        """Pedido confirmado (con su entrega preparada) fechado en el dia del error. Sin factura: no es una venta
+        valida y no debe tocar la contabilidad."""
+        rnd = ctx['rnd']
+        partner = partner or ctx['cliente']
+        if lineas is None:
+            elegidos = rnd.sample(list(ctx['productos']), min(2, len(ctx['productos'])))
+            lineas = [(0, 0, {'product_id': p.id, 'product_uom_qty': rnd.randint(1, 3)}) for p in elegidos]
+        hora = hora or _utc(ctx['dia'], rnd.uniform(8.0, 20.0))
+        pedido = env['sale.order'].create({
+            'partner_id': partner.id, 'client_order_ref': f"{PREFIJO_ERROR}{ctx['n']:03d}{sufijo}",
+            'order_line': lineas, 'origin': MARCA_ERROR,
+            'delivery_latitude': partner.delivery_latitude, 'delivery_longitude': partner.delivery_longitude,
+            'delivery_zone': partner.delivery_zone or 'otra',
+        })
+        pedido.action_confirm()
+        pedido.write({'date_order': hora})
+        entrega = pedido.logistica_entrega_ids[:1]
+        if entrega.state == 'en_preparacion':
+            entrega.action_marcar_preparado()
+        self._fechar(env, 'sale_order', pedido.ids, hora)
+        self._fechar(env, 'sale_order_line', pedido.order_line.ids, hora)
+        self._fechar(env, 'logistica_entrega', entrega.ids, hora)
+        self._fechar_mensajes(env, 'sale.order', pedido.ids, hora)
+        # El ORM de Odoo 16 escribe en diferido: sin esto, lo pendiente (date_order, state de la entrega...) se
+        # escribiria despues y taparia el defecto que el tipo de error deja por SQL.
+        env.flush_all()
+        return pedido, entrega
+
+    def _registro(self, pedido=None, entrega=None, ruta=None, cliente=None, producto=None, linea=None):
+        # False y no None: la respuesta va por XML-RPC, que no admite None
+        return {'pedido': pedido.id if pedido else False, 'pedido_ref': pedido.client_order_ref if pedido else False,
+                'entrega': entrega.id if entrega else False, 'ruta': ruta.id if ruta else False,
+                'cliente': cliente.id if cliente else False, 'producto': producto.id if producto else False,
+                'linea': linea.id if linea else False}
+
+    def _error_cantidad_cero(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        linea = pedido.order_line[:1]
+        env.cr.execute('UPDATE sale_order_line SET product_uom_qty = 0, price_subtotal = 0, price_total = 0, '
+                       'price_tax = 0 WHERE id = %s', (linea.id,))
+        return self._registro(pedido, entrega, linea=linea)
+
+    def _error_cantidad_negativa(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        linea = pedido.order_line[:1]
+        env.cr.execute('UPDATE sale_order_line SET product_uom_qty = -product_uom_qty - 2, '
+                       'price_subtotal = -(price_subtotal * 3), price_total = -(price_total * 3) WHERE id = %s',
+                       (linea.id,))
+        return self._registro(pedido, entrega, linea=linea)
+
+    def _error_precio_negativo(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        linea = pedido.order_line[:1]
+        env.cr.execute('UPDATE sale_order_line SET price_unit = -price_unit, price_subtotal = -price_subtotal, '
+                       'price_total = -price_total, price_reduce_taxexcl = -price_reduce_taxexcl, '
+                       'price_reduce_taxinc = -price_reduce_taxinc WHERE id = %s', (linea.id,))
+        return self._registro(pedido, entrega, linea=linea)
+
+    def _error_importe_inconsistente(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        linea = pedido.order_line[:1]
+        # Subtotal y total multiplicados: no cuadran con cantidad x precio (error tipico de una importacion).
+        env.cr.execute('UPDATE sale_order_line SET price_subtotal = round((price_subtotal * 7 + 3)::numeric, 2), '
+                       'price_total = round((price_total * 7 + 3)::numeric, 2) WHERE id = %s', (linea.id,))
+        return self._registro(pedido, entrega, linea=linea)
+
+    def _error_fecha_futura(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        futura = fields.Datetime.now() + timedelta(days=ctx['rnd'].randint(60, 400))
+        env.cr.execute('UPDATE sale_order SET date_order = %s WHERE id = %s', (futura, pedido.id))
+        return self._registro(pedido, entrega)
+
+    def _error_coordenadas_fuera_rango(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        lat, lon = ctx['rnd'].choice(((200.0, -500.0), (-95.5, -78.6), (-1.24, 181.3)))
+        env.cr.execute('UPDATE sale_order SET delivery_latitude = %s, delivery_longitude = %s WHERE id = %s',
+                       (lat, lon, pedido.id))
+        env.cr.execute('UPDATE logistica_entrega SET latitude = %s, longitude = %s WHERE id = %s',
+                       (lat, lon, entrega.id))
+        return self._registro(pedido, entrega)
+
+    def _error_pedido_duplicado(self, env, ctx):
+        """El mismo pedido enviado dos veces (doble clic): mismo cliente, mismas lineas, 40 s despues."""
+        original, _e = self._pedido_error(env, ctx, sufijo='A')
+        lineas = [(0, 0, {'product_id': l.product_id.id, 'product_uom_qty': l.product_uom_qty})
+                  for l in original.order_line]
+        copia, entrega = self._pedido_error(env, ctx, partner=original.partner_id, lineas=lineas,
+                                            hora=original.date_order + timedelta(seconds=40), sufijo='B')
+        return self._registro(copia, entrega)
+
+    def _error_entrega_sin_cliente(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        env.cr.execute('UPDATE logistica_entrega SET partner_id = NULL, recipient_name = NULL WHERE id = %s',
+                       (entrega.id,))
+        return self._registro(pedido, entrega)
+
+    def _error_entrega_pedido_anulado(self, env, ctx):
+        """Entrega marcada entregada de un pedido que se anulo despues: la entrega queda sin venta valida."""
+        pedido, entrega = self._pedido_error(env, ctx)
+        env.cr.execute("UPDATE logistica_entrega SET state = 'entregado', estado_simple = 'entregado' WHERE id = %s",
+                       (entrega.id,))
+        env.cr.execute("UPDATE sale_order SET state = 'cancel' WHERE id = %s", (pedido.id,))
+        return self._registro(pedido, entrega)
+
+    def _error_estado_invalido(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        env.cr.execute("UPDATE logistica_entrega SET state = 'extraviado' WHERE id = %s", (entrega.id,))
+        return self._registro(pedido, entrega)
+
+    def _ruta_error(self, env, ctx):
+        pedido, entrega = self._pedido_error(env, ctx)
+        bodega = env['logistica.bodega'].get_bodega_activa()
+        vehiculo = env['fleet.vehicle'].search([('driver_id', '!=', False)], order='license_plate', limit=1)
+        ruta = env['logistica.ruta'].create({
+            'date': ctx['dia'], 'bodega_id': bodega.id, 'vehicle_id': vehiculo.id,
+            'driver_id': vehiculo.driver_id.id, 'optimization_version': MARCA_ERROR,
+            'distance_source': 'estimado_haversine', 'stop_ids': [(0, 0, {'entrega_id': entrega.id, 'sequence': 1})],
+        })
+        env.flush_all()
+        salida = _utc(ctx['dia'], 9.0)
+        env.cr.execute("UPDATE logistica_ruta SET state = 'cerrada', confirmed_load_at = %s, started_at = %s, "
+                       "finished_at = %s, planned_distance_km = 8.5, planned_duration_min = 45 WHERE id = %s",
+                       (salida - timedelta(minutes=20), salida, salida + timedelta(hours=1), ruta.id))
+        env.cr.execute("UPDATE logistica_ruta_parada SET state = 'entregado', actual_arrival_at = %s, completed_at = %s "
+                       "WHERE route_id = %s", (salida + timedelta(minutes=20), salida + timedelta(minutes=27), ruta.id))
+        self._fechar(env, 'logistica_ruta', ruta.ids, salida - timedelta(hours=1))
+        return pedido, entrega, ruta, salida
+
+    def _error_ruta_fechas_invertidas(self, env, ctx):
+        pedido, entrega, ruta, salida = self._ruta_error(env, ctx)
+        env.cr.execute('UPDATE logistica_ruta SET finished_at = %s WHERE id = %s',
+                       (salida - timedelta(hours=2), ruta.id))
+        return self._registro(pedido, entrega, ruta)
+
+    def _error_ruta_km_negativo(self, env, ctx):
+        pedido, entrega, ruta, _s = self._ruta_error(env, ctx)
+        env.cr.execute('UPDATE logistica_ruta SET planned_distance_km = -12.4 WHERE id = %s', (ruta.id,))
+        return self._registro(pedido, entrega, ruta)
+
+    def _cliente_error(self, env, ctx, nombre, ciudad):
+        base = ctx['cliente']
+        return env['res.partner'].create({
+            'name': nombre, 'ref': f"{REF_CLIENTE_ERROR}{ctx['n']:03d}", 'city': ciudad, 'street': base.street,
+            'country_id': base.country_id.id, 'state_id': base.state_id.id, 'customer_rank': 1, 'lang': 'es_EC',
+            'delivery_latitude': base.delivery_latitude, 'delivery_longitude': base.delivery_longitude,
+            'delivery_zone': base.delivery_zone,
+        })
+
+    def _error_cliente_duplicado(self, env, ctx):
+        """Otro registro del mismo cliente (mismo punto de entrega), con el nombre escrito distinto."""
+        base = ctx['cliente']
+        nombre = '  ' + '  '.join(base.name.upper().split()) + ' '
+        duplicado = self._cliente_error(env, ctx, nombre, (base.city or 'Ambato').lower())
+        pedido, entrega = self._pedido_error(env, ctx, partner=duplicado)
+        return self._registro(pedido, entrega, cliente=duplicado)
+
+    def _error_cliente_sin_nombre(self, env, ctx):
+        cliente = self._cliente_error(env, ctx, 'temporal', 'Ambato')
+        # Desplazado unos metros para que no sea duplicado de su cliente base.
+        cliente.write({'delivery_latitude': cliente.delivery_latitude + 0.003})
+        pedido, entrega = self._pedido_error(env, ctx, partner=cliente)      # deja todo escrito (flush)
+        # Odoo exige nombre solo a los contactos de tipo 'contact' (restriccion check_name): una direccion de tipo
+        # 'other' sin nombre es un registro que Odoo acepta y que llega vacio al ETL.
+        env.cr.execute("UPDATE res_partner SET name = NULL, display_name = NULL, type = 'other' WHERE id = %s",
+                       (cliente.id,))
+        return self._registro(pedido, entrega, cliente=cliente)
+
+    def _error_texto_sucio(self, env, ctx):
+        rnd = ctx['rnd']
+        nombre = rnd.choice(('  carlos   PEREZ ', 'ANA lucia  TORRES', ' jorge  villalba  ', 'MARTA   SÁNCHEZ'))
+        cliente = self._cliente_error(env, ctx, nombre, rnd.choice((' AMBATO ', 'ambato', 'AmBaTo  ')))
+        cliente.write({'delivery_latitude': cliente.delivery_latitude - 0.003})
+        pedido, entrega = self._pedido_error(env, ctx, partner=cliente)
+        return self._registro(pedido, entrega, cliente=cliente)
+
+    def _error_producto_duplicado(self, env, ctx):
+        """El mismo producto dado de alta dos veces (mismo codigo) y vendido con el registro repetido."""
+        original = ctx['rnd'].choice(list(ctx['productos']))
+        copia = original.product_tmpl_id.copy({
+            'name': '  ' + original.name.upper() + ' ', 'default_code': original.default_code,
+            'description_sale': MARCA_ERROR, 'is_published': False,
+        })
+        variante = copia.product_variant_id
+        pedido, entrega = self._pedido_error(env, ctx, lineas=[(0, 0, {'product_id': variante.id,
+                                                                         'product_uom_qty': 2})])
+        return self._registro(pedido, entrega, producto=variante)
 
     # ------------------------------------------------------------------ fechas reales
     def _fechar(self, env, tabla, ids, cuando):

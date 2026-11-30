@@ -10,7 +10,7 @@ NOMBRES = {"distancia_vehiculo", "recorridos_dia_hora", "duracion_promedio", "zo
            "rutas_plan_real", "tiempos_parada", "ventas_cliente", "ventas_producto", "ventas_zona",
            "etl_ejecuciones", "etl_calidad", "etl_rechazos", "od_viajes", "conductor_resumen", "vinculo_gps",
            "demanda_producto_zona", "ventas_categoria", "ventas_dia_semana", "pronostico_vs_real",
-           "comparativa_modelos"}
+           "comparativa_modelos", "etl_ultima_limpieza"}
 
 
 def total(df, clave, col):
@@ -127,13 +127,17 @@ def test_calidad_del_etl(conn):
     rech = olap.consulta(conn, "etl_rechazos").set_index("motivo")
     assert float(rech.loc["coordenadas_invalidas", "filas"]) == 3.0 and rech.loc["coordenadas_invalidas", "corridas"] == 2
     assert float(rech.loc["velocidad_anomala", "filas"]) == 1.0
-    assert [float(x) for x in ej["filas_entrada"]] == [0.0, 8.0]
-    assert [float(x) for x in ej["filas_validas"]] == [0.0, 6.0]
+    assert [float(x) for x in ej["filas_entrada"]] == [0.0, 11.0]     # entrega 6 + ruta 2 + cliente 3
+    assert [float(x) for x in ej["filas_validas"]] == [0.0, 9.0]
     calidad = olap.consulta(conn, "etl_calidad").set_index("entidad")
     fila = calidad.loc["entrega"]
     assert (int(fila["entrada"]), int(fila["validos"]), int(fila["rechazados"]), int(fila["transformados"]),
             int(fila["cargados"])) == (6, 4, 2, 4, 4)
     assert int(calidad.loc["ruta", "cargados"]) == 2
+    # limpieza de la ultima corrida correcta (lote 1; el 2 fallo): rechazos y correcciones por motivo
+    limpieza = olap.consulta(conn, "etl_ultima_limpieza")
+    assert [tuple(r) for r in limpieza[["entidad", "tipo", "motivo", "cantidad"]].itertuples(index=False)] == [
+        ("entrega", "rechazado", "coordenadas_invalidas", 2), ("cliente", "corregido", "texto_normalizado", 1)]
 
 
 def test_total_devuelve_numeros_de_python():

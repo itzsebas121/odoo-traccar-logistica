@@ -1,0 +1,450 @@
+{
+  "_comentario": "Configuracion de seeds/seed_historico.py: 6 meses de pedidos, rutas y GPS a partir del catalogo, las zonas, la bodega y los vehiculos reales que ya estan en Odoo, mas datos erroneos a proposito para probar la limpieza del ETL. Los perfiles de compra son los del mercado original (mismos codigos de producto que el catalogo real).",
+  "version_datos": "historico-6m-v1",
+  "historial": {
+    "meses": 6,
+    "semilla": 2026,
+    "prefijo": "PED-",
+    "prefijo_clientes": "CLH-",
+    "origen": "seed-historico",
+    "version_ruta": "seed-historico-1",
+    "facturar": true,
+    "hora_salida": 9.0,
+    "velocidad_kmh": 24,
+    "minutos_por_parada": 6,
+    "paradas_por_ruta": 8,
+    "probabilidad_no_entrega": 0.06,
+    "tendencia": 0.35,
+    "factor_quincena": 1.3,
+    "motivos_no_entrega": {
+      "absent": 60,
+      "access": 15,
+      "wrong_address": 10,
+      "refused": 5,
+      "other": 10
+    }
+  },
+  "clientes": {
+    "_comentario": "Clientes simulados alrededor del centro de cada zona real; cantidad por perfil y segmento.",
+    "sigma_km": 0.7,
+    "zonas_peso": {
+      "centro": 22,
+      "ficoa": 14,
+      "huachi": 18,
+      "izamba": 12,
+      "atocha": 10,
+      "ingahurco": 14,
+      "otra": 10
+    },
+    "grupos": [
+      {
+        "perfil": "hogar",
+        "segmento": "semanal",
+        "cantidad": 70,
+        "tipo": "persona"
+      },
+      {
+        "perfil": "hogar",
+        "segmento": "quincenal",
+        "cantidad": 40,
+        "tipo": "persona"
+      },
+      {
+        "perfil": "hogar",
+        "segmento": "mensual",
+        "cantidad": 20,
+        "tipo": "persona"
+      },
+      {
+        "perfil": "hogar",
+        "segmento": "ocasional",
+        "cantidad": 25,
+        "tipo": "persona"
+      },
+      {
+        "perfil": "hogar",
+        "segmento": "nuevo",
+        "cantidad": 15,
+        "tipo": "persona"
+      },
+      {
+        "perfil": "hogar",
+        "segmento": "perdido",
+        "cantidad": 8,
+        "tipo": "persona"
+      },
+      {
+        "perfil": "restaurante",
+        "segmento": "semanal",
+        "cantidad": 10,
+        "tipo": "empresa"
+      },
+      {
+        "perfil": "restaurante",
+        "segmento": "quincenal",
+        "cantidad": 4,
+        "tipo": "empresa"
+      },
+      {
+        "perfil": "cafeteria",
+        "segmento": "semanal",
+        "cantidad": 9,
+        "tipo": "empresa"
+      },
+      {
+        "perfil": "institucion",
+        "segmento": "semanal",
+        "cantidad": 6,
+        "tipo": "empresa"
+      },
+      {
+        "perfil": "institucion",
+        "segmento": "nuevo",
+        "cantidad": 3,
+        "tipo": "empresa"
+      },
+      {
+        "perfil": "oficina",
+        "segmento": "semanal",
+        "cantidad": 8,
+        "tipo": "empresa"
+      },
+      {
+        "perfil": "oficina",
+        "segmento": "quincenal",
+        "cantidad": 6,
+        "tipo": "empresa"
+      }
+    ]
+  },
+  "segmentos": {
+    "_comentario": "desde_mes/hasta_mes: mes del historial (1..meses) en que el cliente empieza o deja de comprar.",
+    "semanal": {
+      "probabilidad": 0.9,
+      "cada_semanas": 1
+    },
+    "quincenal": {
+      "probabilidad": 0.85,
+      "cada_semanas": 2
+    },
+    "mensual": {
+      "probabilidad": 0.8,
+      "cada_semanas": 4
+    },
+    "ocasional": {
+      "probabilidad": 0.05,
+      "diario": true
+    },
+    "perdido": {
+      "probabilidad": 0.9,
+      "cada_semanas": 1,
+      "hasta_mes": 3
+    },
+    "nuevo": {
+      "probabilidad": 0.9,
+      "cada_semanas": 1,
+      "desde_mes": 4
+    }
+  },
+  "perfiles": {
+    "hogar": {
+      "lineas": [
+        3,
+        6
+      ],
+      "cantidad": [
+        1,
+        2
+      ],
+      "productos": {
+        "COM-MAN-1K": 8,
+        "COM-FRU-500": 6,
+        "COM-MOR-500": 6,
+        "COM-TAR-1K": 6,
+        "COM-PAP-5K": 6,
+        "COM-TOM-1K": 7,
+        "COM-CEB-1K": 6,
+        "COM-PAN-12U": 7,
+        "COM-QUE-500": 5,
+        "COM-HUE-30U": 5,
+        "COM-MIE-500": 1,
+        "COM-CAN-FRU": 2,
+        "BEB-AGU-6L": 5,
+        "BEB-COL-3L": 5,
+        "BEB-JUG-1L": 4,
+        "BEB-CAF-500": 2,
+        "BEB-CER-6U": 3,
+        "BEB-VIN-750": 1,
+        "BEB-RON-750": 1,
+        "CUI-SHA": 3,
+        "CUI-JAB": 4,
+        "CUI-PAS": 3,
+        "CUI-PAP": 5,
+        "CUI-DES": 2,
+        "HOG-FOC": 2
+      },
+      "extras": {
+        "probabilidad": 0.18,
+        "cantidad": [
+          1,
+          1
+        ],
+        "productos": {
+          "TEC-AUD-BT": 5,
+          "TEC-PAR-BT": 4,
+          "TEC-MOU-INA": 3,
+          "TEC-SMW": 3,
+          "TEC-LAP-156": 1,
+          "TEC-MON-24": 1,
+          "CEL-AND-128": 3,
+          "CEL-AND-256": 2,
+          "CEL-BAS": 2,
+          "CEL-TAB-10": 2,
+          "ACC-FUN": 6,
+          "ACC-FUT": 6,
+          "ACC-CAR-25W": 4,
+          "ACC-CAB-C": 5,
+          "ACC-PWB-10K": 3,
+          "ACC-SOP": 2,
+          "ACC-MOC": 2,
+          "HOG-LIC": 2,
+          "HOG-OLL": 1,
+          "HOG-SAR": 3,
+          "HOG-SAB": 2,
+          "HOG-TOA": 3,
+          "HOG-PLA": 2
+        }
+      }
+    },
+    "restaurante": {
+      "lineas": [
+        5,
+        8
+      ],
+      "cantidad": [
+        3,
+        8
+      ],
+      "productos": {
+        "COM-PAP-5K": 10,
+        "COM-TOM-1K": 10,
+        "COM-CEB-1K": 10,
+        "COM-TAR-1K": 5,
+        "COM-MOR-500": 5,
+        "COM-QUE-500": 4,
+        "COM-HUE-30U": 3,
+        "BEB-COL-3L": 6,
+        "BEB-AGU-6L": 5,
+        "BEB-CER-6U": 5,
+        "BEB-JUG-1L": 3,
+        "CUI-PAP": 3,
+        "CUI-JAB": 2
+      },
+      "extras": {
+        "probabilidad": 0.08,
+        "cantidad": [
+          1,
+          2
+        ],
+        "productos": {
+          "HOG-OLL": 2,
+          "HOG-SAR": 4,
+          "HOG-LIC": 2
+        }
+      }
+    },
+    "cafeteria": {
+      "lineas": [
+        4,
+        7
+      ],
+      "cantidad": [
+        2,
+        5
+      ],
+      "productos": {
+        "COM-FRU-500": 8,
+        "COM-MOR-500": 8,
+        "COM-MAN-1K": 5,
+        "COM-PAN-12U": 8,
+        "COM-QUE-500": 6,
+        "COM-HUE-30U": 3,
+        "COM-MIE-500": 3,
+        "BEB-CAF-500": 8,
+        "BEB-JUG-1L": 5,
+        "BEB-AGU-6L": 4,
+        "CUI-PAP": 2
+      },
+      "extras": {
+        "probabilidad": 0.08,
+        "cantidad": [
+          1,
+          1
+        ],
+        "productos": {
+          "HOG-LIC": 3,
+          "HOG-FOC": 2
+        }
+      }
+    },
+    "institucion": {
+      "lineas": [
+        4,
+        6
+      ],
+      "cantidad": [
+        2,
+        4
+      ],
+      "productos": {
+        "COM-CAN-FRU": 6,
+        "COM-PAN-12U": 7,
+        "COM-HUE-30U": 6,
+        "COM-MAN-1K": 5,
+        "COM-QUE-500": 4,
+        "BEB-AGU-6L": 5,
+        "BEB-JUG-1L": 4,
+        "CUI-PAP": 6,
+        "CUI-JAB": 5,
+        "CUI-PAS": 2
+      },
+      "extras": {
+        "probabilidad": 0.1,
+        "cantidad": [
+          1,
+          2
+        ],
+        "productos": {
+          "HOG-TOA": 3,
+          "HOG-SAB": 3,
+          "HOG-FOC": 3
+        }
+      }
+    },
+    "oficina": {
+      "lineas": [
+        2,
+        5
+      ],
+      "cantidad": [
+        1,
+        3
+      ],
+      "productos": {
+        "BEB-CAF-500": 8,
+        "BEB-AGU-6L": 7,
+        "CUI-PAP": 5,
+        "ACC-CAB-C": 4,
+        "ACC-CAR-25W": 3,
+        "TEC-MOU-INA": 4,
+        "TEC-TEC-ES": 3,
+        "HOG-FOC": 2,
+        "ACC-PWB-10K": 2
+      },
+      "extras": {
+        "probabilidad": 0.22,
+        "cantidad": [
+          1,
+          2
+        ],
+        "productos": {
+          "TEC-LAP-156": 3,
+          "TEC-MON-24": 4,
+          "TEC-AUD-BT": 3,
+          "CEL-AND-128": 2,
+          "CEL-AND-256": 2,
+          "ACC-MOC": 2
+        }
+      }
+    }
+  },
+  "errores": {
+    "_comentario": "Cantidad de registros erroneos por tipo y regla del ETL que debe detectarlos (entidad: motivo). Los de GPS se envian a Traccar.",
+    "version": "errores-v2",
+    "version_gps": "errores-v1",
+    "tipos": {
+      "cantidad_cero": {
+        "cantidad": 5,
+        "esperado": "venta: importe_invalido"
+      },
+      "cantidad_negativa": {
+        "cantidad": 5,
+        "esperado": "venta: importe_invalido"
+      },
+      "precio_negativo": {
+        "cantidad": 5,
+        "esperado": "venta: importe_invalido"
+      },
+      "importe_inconsistente": {
+        "cantidad": 6,
+        "esperado": "venta: importe_inconsistente"
+      },
+      "fecha_futura": {
+        "cantidad": 5,
+        "esperado": "venta: fechas_incoherentes"
+      },
+      "coordenadas_fuera_rango": {
+        "cantidad": 6,
+        "esperado": "venta y entrega: coordenadas_invalidas"
+      },
+      "pedido_duplicado": {
+        "cantidad": 8,
+        "esperado": "venta: duplicado"
+      },
+      "entrega_sin_cliente": {
+        "cantidad": 5,
+        "esperado": "entrega: corregido cliente_desde_pedido"
+      },
+      "entrega_pedido_anulado": {
+        "cantidad": 5,
+        "esperado": "entrega: relacion_huerfana"
+      },
+      "estado_invalido": {
+        "cantidad": 4,
+        "esperado": "entrega: estado_invalido"
+      },
+      "ruta_fechas_invertidas": {
+        "cantidad": 3,
+        "esperado": "ruta: fechas_incoherentes; parada: relacion_huerfana"
+      },
+      "ruta_km_negativo": {
+        "cantidad": 3,
+        "esperado": "ruta: distancia_negativa; parada: relacion_huerfana"
+      },
+      "cliente_duplicado": {
+        "cantidad": 8,
+        "esperado": "cliente: duplicado (ventas reasignadas)"
+      },
+      "cliente_sin_nombre": {
+        "cantidad": 4,
+        "esperado": "cliente: corregido nombre_vacio"
+      },
+      "texto_sucio": {
+        "cantidad": 6,
+        "esperado": "cliente: corregido texto_normalizado"
+      },
+      "producto_duplicado": {
+        "cantidad": 4,
+        "esperado": "producto: duplicado (ventas reasignadas)"
+      }
+    },
+    "gps": {
+      "dispositivo_huerfano": {
+        "cantidad": 120,
+        "esperado": "posicion: dispositivo_sin_vehiculo"
+      },
+      "velocidad_anomala": {
+        "cantidad": 15,
+        "esperado": "posicion: velocidad_anomala"
+      },
+      "salto_gps": {
+        "cantidad": 15,
+        "esperado": "posicion: salto_gps"
+      },
+      "coordenadas_cero": {
+        "cantidad": 10,
+        "esperado": "posicion: coordenadas_invalidas"
+      }
+    }
+  }
+}

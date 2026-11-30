@@ -1,4 +1,9 @@
-"""Carga de dimensiones en el DWH (tipo 1: el valor nuevo sobrescribe al anterior)."""
+"""Carga de dimensiones en el DWH (tipo 1: el valor nuevo sobrescribe al anterior).
+
+Limpieza de las dimensiones de Odoo: los nombres de clientes y ciudades se normalizan (espacios, mayusculas), un
+cliente sin nombre recibe uno de reemplazo, y los registros repetidos (el mismo cliente o producto dado de alta dos
+veces) se rechazan como `duplicado`: sus ventas y entregas se cargan con el registro original."""
+from .. import staging
 from ..transform import normalize as n
 from ..transform import zonas as z
 
@@ -8,6 +13,8 @@ TABLA_DE_ENTIDAD = {
     "posicion": "fact_posicion_gps", "recorrido": "fact_recorridos", "ruta": "fact_rutas",
     "parada": "fact_paradas", "entrega": "fact_entregas", "venta": "fact_ventas",
 }
+# Decimales de las coordenadas al comparar clientes (3 = unos 100 m): el mismo nombre en el mismo punto de entrega.
+DECIMALES_DUPLICADO = 3
 
 
 class Contexto:
@@ -25,9 +32,13 @@ class Contexto:
         self.producto = {}             # producto_id_odoo -> sk
         self.dispositivo = {}          # id del dispositivo en Traccar -> (vehiculo_sk, vehiculo_id_odoo)
         self.conductor_de_vehiculo = {}
+        self.alias_cliente = {}        # cliente_id_odoo duplicado -> id del registro original
+        self.alias_producto = {}       # producto_id_odoo duplicado -> id del registro original
         self._tiempos = set()
         # Informe de calidad por entidad (spec 5.4.7): entrada, duplicados, validos, rechazados, transformados.
         self._calidad = {}
+        self._motivos = {}             # entidad -> {motivo de rechazo: cantidad}
+        self._corregidos = {}          # entidad -> {correccion: cantidad}
 
     def contar(self, tabla, cantidad=1):
         self.cargados[tabla] = self.cargados.get(tabla, 0) + cantidad
@@ -48,8 +59,16 @@ class Contexto:
         """Filas que pasaron las reglas de calidad (transform/quality.py)."""
         self._sumar(entidad, "validos", cantidad)
 
-    def rechazado(self, entidad, cantidad=1):
+    def rechazado(self, entidad, cantidad=1, motivo=None):
         self._sumar(entidad, "rechazados", cantidad)
+        if motivo:
+            por_motivo = self._motivos.setdefault(entidad, {})
+            por_motivo[motivo] = por_motivo.get(motivo, 0) + cantidad
+
+    def corregido(self, entidad, correccion, cantidad=1):
+        """Fila que se cargo despues de limpiarla (texto normalizado, nombre vacio, registro duplicado reasignado)."""
+        por_tipo = self._corregidos.setdefault(entidad, {})
+        por_tipo[correccion] = por_tipo.get(correccion, 0) + cantidad
 
     def transformado(self, entidad, cantidad=1):
         """Filas validas ya normalizadas y enriquecidas (UTC, unidades, zona, claves del DWH) listas para cargar.
@@ -60,7 +79,15 @@ class Contexto:
         """{entidad: {entrada, duplicados, validos, rechazados, transformados, cargados}} de la corrida."""
         out = {}
         for entidad, fila in self._calidad.items():
-            out[entidad] = dict(fila, cargados=self.cargados.get(TABLA_DE_ENTIDAD.get(entidad), 0))
+            # las dimensiones (cliente, producto) no tienen tabla en `cargados`: lo cargado es lo transformado
+            cargados = (self.cargados.get(TABLA_DE_ENTIDAD[entidad], 0) if entidad in TABLA_DE_ENTIDAD
+                        else fila["transformados"])
+            out[entidad] = dict(fila, cargados=cargados)
+            if self._motivos.get(entidad):
+                out[entidad]["motivos"] = dict(self._motivos[entidad])
+            if self._corregidos.get(entidad):
+                out[entidad]["corregidos"] = sum(self._corregidos[entidad].values())
+                out[entidad]["correcciones"] = dict(self._corregidos[entidad])
         return out
 
     def zona(self, lat, lon):
@@ -195,16 +222,70 @@ def _vehiculos(cur, ctx, odoo, traccar):
             ctx.dispositivo[dispositivo] = (sk, vid)
 
 
-def load_dimensions(cur, ctx, odoo, traccar):
-    """Carga todas las dimensiones a partir del estado actual de Odoo y deja los mapas de claves en `ctx`."""
+def _rechazar_dim(scur, ctx, entidad, fuente_id, motivo, payload):
+    if scur is not None:
+        staging.reject(scur, ctx.lote_id, entidad, fuente_id, motivo, payload)
+    ctx.rechazados[motivo] = ctx.rechazados.get(motivo, 0) + 1
+    ctx.rechazado(entidad, motivo=motivo)
+
+
+def clientes_duplicados(partners):
+    """{id duplicado: id original}. Mismo cliente = mismo nombre (sin tildes, mayusculas ni espacios de mas) y
+    mismo punto de entrega (a ~100 m). Gana el id mas bajo (el alta mas antigua). Los conductores no cuentan."""
+    grupos = {}
+    for p in partners:
+        if p.get("is_driver"):
+            continue
+        nombre = n.clave_nombre(p.get("name"))
+        lat, lon = n.coordenada(p.get("delivery_latitude"), p.get("delivery_longitude"))
+        if nombre is None or lat is None:
+            continue
+        grupos.setdefault((nombre, round(lat, DECIMALES_DUPLICADO), round(lon, DECIMALES_DUPLICADO)), []).append(p["id"])
+    alias = {}
+    for ids in grupos.values():
+        original = min(ids)
+        alias.update({i: original for i in ids if i != original})
+    return alias
+
+
+def productos_duplicados(productos):
+    """{id duplicado: id original}: el mismo codigo interno (default_code) en dos productos; gana el id mas bajo."""
+    grupos = {}
+    for p in productos:
+        codigo = (n.texto(p.get("default_code")) or "").upper()
+        if codigo:
+            grupos.setdefault(codigo, []).append(p["id"])
+    alias = {}
+    for ids in grupos.values():
+        original = min(ids)
+        alias.update({i: original for i in ids if i != original})
+    return alias
+
+
+def _nombre_cliente(ctx, cid, crudo):
+    """Nombre limpio del cliente; uno de reemplazo si viene vacio. Anota la correccion."""
+    limpio = n.limpiar_nombre(crudo)
+    if limpio is None:
+        ctx.corregido("cliente", "nombre_vacio")
+        return "Cliente sin nombre #%s" % cid
+    if limpio != n.texto(crudo):
+        ctx.corregido("cliente", "texto_normalizado")
+    return limpio
+
+
+def load_dimensions(cur, ctx, odoo, traccar, scur=None):
+    """Carga todas las dimensiones a partir del estado actual de Odoo y deja los mapas de claves en `ctx`.
+    `scur` (staging) recibe los rechazos de las dimensiones (registros duplicados)."""
     if odoo.get("logistica.zona") is not None:
         upsert_zonas(cur, odoo["logistica.zona"])
     ctx.zonas = leer_zonas(cur)
 
-    ciudad, punto = {}, {}
-    for p in odoo.get("res.partner") or []:
-        ciudad[p["id"]] = n.texto(p.get("city"))
+    partners = odoo.get("res.partner") or []
+    ciudad, punto, nombre = {}, {}, {}
+    for p in partners:
+        ciudad[p["id"]] = n.limpiar_nombre(p.get("city"))
         punto[p["id"]] = n.coordenada(p.get("delivery_latitude"), p.get("delivery_longitude"))
+        nombre[p["id"]] = p.get("name")
         if p.get("is_driver"):
             upsert_conductor(cur, ctx, p["id"], n.texto(p.get("name")))
     _vehiculos(cur, ctx, odoo, traccar)
@@ -213,23 +294,76 @@ def load_dimensions(cur, ctx, odoo, traccar):
         if cid is not None and cid not in ctx.conductor:
             upsert_conductor(cur, ctx, cid, n.m2o_nombre(r.get("driver_id")))
 
-    # clientes: quien compra (pedido) y quien recibe (entrega); su zona es la del ultimo destino conocido
+    # clientes: quien compra (pedido) y quien recibe (entrega); su zona es la del ultimo destino conocido. Un
+    # cliente repetido no se carga: sus hechos van al cliente original.
+    alias = clientes_duplicados(partners)
+    ctx.alias_cliente = alias
+    vistos = set()
+
+    def cliente(cid, nombre_m2o, lat, lon):
+        if cid is None:
+            return
+        original = alias.get(cid, cid)
+        if cid not in vistos:
+            vistos.add(cid)
+            ctx.entrada("cliente", 1)
+            if original != cid:
+                _rechazar_dim(scur, ctx, "cliente", cid, "duplicado",
+                              {"id": cid, "nombre": nombre.get(cid, nombre_m2o), "original": original})
+            else:
+                ctx.valido("cliente")
+        primera = original not in ctx.cliente
+        if primera and original not in vistos:     # el original solo aparece a traves de su duplicado
+            vistos.add(original)
+            ctx.entrada("cliente", 1)
+            ctx.valido("cliente")
+        crudo = nombre[original] if original in nombre else nombre_m2o
+        sk = upsert_cliente(cur, ctx, original, _nombre_cliente(ctx, original, crudo) if primera else None,
+                            ciudad.get(original), ctx.zona(lat, lon))
+        if primera:
+            ctx.transformado("cliente")
+        ctx.cliente[cid] = sk
+
     for o in odoo.get("sale.order") or []:
         cid = n.m2o_id(o.get("partner_id"))
         lat, lon = n.coordenada(o.get("delivery_latitude"), o.get("delivery_longitude"))
-        if lat is None:         # pedido sin ubicacion: la de entrega del cliente
+        if lat is None or not _valida(lat, lon):     # sin ubicacion valida: la de entrega del cliente
             lat, lon = punto.get(cid) or (None, None)
-        upsert_cliente(cur, ctx, cid, n.m2o_nombre(o.get("partner_id")), ciudad.get(cid), ctx.zona(lat, lon))
+        cliente(cid, n.m2o_nombre(o.get("partner_id")), lat, lon)
     for e in odoo.get("logistica.entrega") or []:
         cid = n.m2o_id(e.get("partner_id"))
         lat, lon = n.coordenada(e.get("latitude"), e.get("longitude"))
-        upsert_cliente(cur, ctx, cid, n.m2o_nombre(e.get("partner_id")), ciudad.get(cid), ctx.zona(lat, lon))
+        if lat is not None and not _valida(lat, lon):
+            lat, lon = None, None
+        cliente(cid, n.m2o_nombre(e.get("partner_id")), lat, lon)
+    for cid in list(ctx.cliente):
+        if cid in alias:
+            ctx.corregido("cliente", "duplicado_reasignado")
 
-    for p in odoo.get("product.product") or []:
+    productos = odoo.get("product.product") or []
+    alias_p = productos_duplicados(productos)
+    ctx.alias_producto = alias_p
+    for p in sorted(productos, key=lambda x: x["id"]):
+        ctx.entrada("producto", 1)
+        if p["id"] in alias_p:
+            _rechazar_dim(scur, ctx, "producto", p["id"], "duplicado",
+                          {"id": p["id"], "nombre": p.get("display_name"), "original": alias_p[p["id"]],
+                           "codigo": p.get("default_code")})
+            continue
+        ctx.valido("producto")
         precio = n.numero(p.get("lst_price"))
-        upsert_producto(cur, ctx, p["id"], n.texto(p.get("display_name")), n.texto(p.get("default_code")),
-                        n.m2o_nombre(p.get("categ_id")), precio)
+        upsert_producto(cur, ctx, p["id"], " ".join((n.texto(p.get("display_name")) or "").split()) or None,
+                        n.texto(p.get("default_code")), n.m2o_nombre(p.get("categ_id")), precio)
+        ctx.transformado("producto")
+    for dup, original in alias_p.items():
+        if original in ctx.producto:
+            ctx.producto[dup] = ctx.producto[original]
+            ctx.corregido("producto", "duplicado_reasignado")
     for linea in odoo.get("sale.order.line") or []:
         pid = n.m2o_id(linea.get("product_id"))
         if pid is not None and pid not in ctx.producto:
             upsert_producto(cur, ctx, pid, n.m2o_nombre(linea.get("product_id")))
+
+
+def _valida(lat, lon):
+    return -90 <= lat <= 90 and -180 <= lon <= 180

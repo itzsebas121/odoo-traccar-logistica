@@ -170,3 +170,56 @@ def test_zona_sin_coordenadas_es_none():
     assert z.zona_mas_cercana(ZONAS, None, -78.6) is None
     assert z.zona_mas_cercana(ZONAS, 0, 0) is None
     assert z.zona_mas_cercana([], -1.24, -78.62) is None
+
+
+# ---------------------------------------------------------------- reglas nuevas (datos erroneos de prueba)
+def test_venta_importe_y_fecha():
+    base = dict(id=1, pedido_id=1, producto_id=1, cantidad=2.0, precio=10.0, subtotal=17.39, total=20.0)
+    assert q.check_venta(base) is None                                    # IVA incluido en el precio
+    assert q.check_venta(dict(base, subtotal=20.0, total=23.0)) is None     # IVA aparte
+    assert q.check_venta(dict(base, cantidad=0.0)) == "importe_invalido"
+    assert q.check_venta(dict(base, precio=-10.0)) == "importe_invalido"
+    assert q.check_venta(dict(base, subtotal=143.0, total=164.0)) == "importe_inconsistente"
+    ahora = datetime(2026, 11, 5, tzinfo=UTC)
+    assert q.check_venta(dict(base, fecha=ahora + timedelta(days=30)), ahora) == "fechas_incoherentes"
+    assert q.check_venta(dict(base, lat=200.0, lon=-500.0)) == "coordenadas_invalidas"
+
+
+def test_entrega_estado_desconocido():
+    assert q.check_entrega(dict(id=1, estado="entregado")) is None
+    assert q.check_entrega(dict(id=1, estado="extraviado")) == "estado_invalido"
+
+
+def test_ruta_carga_despues_de_salir():
+    t0 = datetime(2026, 11, 5, 14, tzinfo=UTC)
+    ruta = dict(id=1, carga=t0 + timedelta(hours=1), inicio=t0, fin=t0 + timedelta(hours=2))
+    assert q.check_ruta(ruta) == "fechas_incoherentes"
+
+
+def test_salto_gps():
+    t0 = datetime(2026, 11, 5, 14, tzinfo=UTC)
+    a = dict(lat=-1.24, lon=-78.62, time=t0)
+    assert not q.es_salto(None, a)
+    assert not q.es_salto(a, dict(lat=-1.245, lon=-78.62, time=t0 + timedelta(seconds=30)))   # 0.5 km: ruido
+    assert not q.es_salto(a, dict(lat=-1.29, lon=-78.62, time=t0 + timedelta(minutes=10)))    # 5.6 km en 10 min
+    assert q.es_salto(a, dict(lat=-1.70, lon=-78.62, time=t0 + timedelta(seconds=30)))        # 50 km en 30 s
+
+
+@pytest.mark.parametrize("crudo, limpio", [
+    ("  carlos   PEREZ ", "Carlos Perez"), ("ANA lucia  TORRES", "Ana Lucia Torres"), (" AMBATO ", "Ambato"),
+    ("AmBaTo", "Ambato"), ("Banco BCE", "Banco BCE"), ("Cafetería de la Huerta", "Cafetería de la Huerta"),
+    ("María Fernanda Villacís", "María Fernanda Villacís"), ("   ", None), (False, None)])
+def test_limpiar_nombre(crudo, limpio):
+    assert n.limpiar_nombre(crudo) == limpio
+
+
+def test_clave_nombre_ignora_tildes_mayusculas_y_espacios():
+    assert n.clave_nombre("  MARÍA   fernanda VILLACIS ") == n.clave_nombre("María Fernanda Villacís")
+
+
+def test_ventana_de_traccar_desde_el_historial():
+    from etl.pipeline import dias_ventana
+    ahora = datetime(2026, 11, 29, 12, tzinfo=UTC)
+    assert dias_ventana(30, ahora, "2026-05-30") == 184
+    assert dias_ventana(30, ahora, None) == 30
+    assert dias_ventana(30, ahora, "2026-11-20") == 30

@@ -173,6 +173,11 @@ def predecir(paquete, ventas, hoy=None):
         "generado_utc": datetime.now(timezone.utc).isoformat(), "ultimo_dia": str(ultimo),
         "pronostico": al_servidor(pron), "backtest": al_servidor(bt),
         "unidades": unidades, "a_servidor": a_servidor,
+        # productos de este servidor con la clave del modelo (los nuevos con clave negativa): /demanda/predict
+        # los busca aqui cuando el modelo no los conoce
+        "productos": (v.groupby("producto_sk", as_index=False)
+                       .agg(producto_id_odoo=("producto_id_odoo", "first"), producto=("producto", "first"),
+                            categoria=("categoria", "first"))),
         "resumen": {"series": int(info.shape[0]), "lineas_venta": int(len(v)),
                     "series_que_el_modelo_conocia": int(info["unique_id"].isin(conocidas).sum()),
                     "productos_nuevos": len(desconocidos),

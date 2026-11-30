@@ -219,6 +219,21 @@ docker compose --profile etl run --rm etl run --mode full    # Odoo + Traccar ->
 
 En el DWH esos pedidos (`H-*`, `HOY-*`) y sus rutas quedan con `procedencia = 'SIMULADO'`.
 
+### Historial de 6 meses con datos erróneos (prueba del ETL)
+
+`seeds/seed_historico.py` arma, a partir de lo real que ya está en Odoo (catálogo, zonas, bodega, vehículos y
+ventas), unos 6 meses de pedidos, rutas y GPS (~4 000 pedidos y ~590 rutas). Además mete datos erróneos a propósito:
+importes imposibles, fechas futuras, coordenadas fuera de rango, pedidos, clientes y productos duplicados, entregas de
+pedidos anulados, estados desconocidos, y GPS sin vehículo, con saltos o en (0, 0). Así se comprueba que el ETL los
+rechaza o los corrige. En el DWH cuenta como dato `REAL`. Un solo comando:
+
+```bash
+docker compose --profile historico run --rm seed-historico     # o SEED_HISTORICO=true en el servicio seed
+docker compose --profile etl run --rm etl run --mode full
+```
+
+Detalle, tabla de errores con la regla que los atrapa y pasos en Dokploy: [docs/seed_historico_etl.md](docs/seed_historico_etl.md).
+
 ## Flujo del administrador (despacho)
 
 1. **El cliente compra** en `/shop` y marca su punto en el mapa (el círculo muestra la cobertura). Los pedidos
@@ -246,7 +261,7 @@ env $(grep -v '^#' .env | grep '=' | xargs) python3 seeds/simular.py
 
 ```bash
 # Semillas y escaneo estático (sin Docker)
-python3 -m unittest seeds.tests.test_schema seeds.tests.test_simular tests.estatico.test_sin_datos_quemados -v
+python3 -m unittest seeds.tests.test_schema seeds.tests.test_simular seeds.tests.test_seed_historico   tests.estatico.test_sin_datos_quemados -v
 
 # Módulos de Odoo (con el stack levantado)
 docker compose stop odoo
@@ -281,6 +296,9 @@ docker compose run --rm --no-deps routing python -m pytest -q
    **No** defina `SEED_HISTORIAL` en el servidor (o déjela en `false`): el historial de demostración se mezclaría con
    los pedidos reales. Tampoco corra allí `etl simulate` ni `gps-historico`. El modelo de demanda se entrena en local y
    se sube con el repo; el servidor solo lo usa.
+
+   Para la presentación con 6 meses de historial y datos erróneos de prueba: `SEED_HISTORICO=true` y Redeploy (ver
+   [docs/seed_historico_etl.md](docs/seed_historico_etl.md)).
 
 3. **Dominios** (*Domains*), todos con HTTPS:
 

@@ -2,6 +2,8 @@
 
 **Pregunta:** ¿cuántas unidades de cada producto se pedirán en cada zona de Ambato en los próximos 7 días?
 
+> **Actualización (30-11-2026):** con el historial de 6 meses de `seeds/seed_historico.py` (~19 500 líneas de venta, 1 396 series producto × celda) se repitió la comparativa con los modelos que el servidor puede servir. Ganó **`lightgbm_tweedie` con unidad `h3:8`**: WAPE 7d 0,728 (0,386 a nivel zona), 4,7 % mejor que el mejor baseline, sesgo −0,067. Es el modelo desplegado ahora (`services/ml/models/demanda.joblib`, versión `20261130014804-lightgbm_tweedie-91eed0d2`). La tabla completa está en `services/ml/analisis/comparativa_modelos.md`. El modelo de destino de viajes (`model.joblib`) también se reentrenó con 3 787 viajes: accuracy 0,56 frente a 0,23 del predictor base. Lo que sigue describe el análisis anterior.
+
 **Resultado:** se despliega la **media del mismo día de la semana de las últimas 8 semanas** (`media_dia_semana_8`),
 calculada por **clusters DBSCAN** de ubicación de los clientes. Se compararon 24 modelos en 4 formas de dividir la
 ciudad. Ningún modelo de aprendizaje automático que el servidor pueda usar sin reentrenar la mejoró en al menos 3 %. A
