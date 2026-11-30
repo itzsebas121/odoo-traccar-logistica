@@ -61,6 +61,8 @@ if instalada; then
     if [ -n "$pendientes" ]; then
         echo "odoo-init: actualizando modulos con version nueva: $pendientes"
         con_reintentos -u "$pendientes"
+        # Limpia bundles de assets cacheados en BD para que Odoo los regenere con los archivos actuales.
+        psql -h db -U odoo -d "$ODOO_DB" -c "DELETE FROM ir_attachment WHERE url LIKE '/web/assets/%';" >/dev/null 2>&1 || true
     fi
 else
     echo "odoo-init: instalando modulos en $ODOO_DB"

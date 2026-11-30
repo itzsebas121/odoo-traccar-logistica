@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Logística Base - Coordenadas y Zonas',
-    'version': '16.0.1.3.0',
+    'version': '16.0.1.3.1',
     'category': 'Inventory/Logistics',
     'summary': 'Geolocalización de contactos, zonas de entrega y pedidos de venta',
     'description': """
