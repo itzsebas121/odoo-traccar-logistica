@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowClockwiseIcon, CalendarBlankIcon, XIcon } from '@phosphor-icons/react'
+import { ArrowClockwiseIcon, ArrowCounterClockwiseIcon, CalendarBlankIcon } from '@phosphor-icons/react'
 import type { DateRange } from 'react-day-picker'
 import { es } from 'react-day-picker/locale'
 
@@ -167,9 +167,10 @@ export function Filtros({ pestana, filtros, periodo, ultimoDia, hayDemo, opcione
 
       <div className="flex gap-1 sm:ml-auto">
         {hayFiltros && (
-          <Button variant="ghost" onClick={alLimpiar} className="gap-2">
-            <XIcon size={16} aria-hidden />
-            Limpiar filtros
+          <Button variant="ghost" onClick={alLimpiar} className="gap-2"
+                  title="Vuelve a los últimos 30 días, todos los datos y sin zona, categoría ni conductor">
+            <ArrowCounterClockwiseIcon size={16} aria-hidden />
+            Restablecer filtros
           </Button>
         )}
         <Button variant="ghost" onClick={alRecargar} disabled={cargando} className="gap-2">

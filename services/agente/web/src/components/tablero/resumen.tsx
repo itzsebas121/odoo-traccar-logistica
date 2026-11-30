@@ -26,9 +26,11 @@ export function Resumen({ datos, alVerPronostico }: { datos: ResumenTablero; alV
   const { kpi } = datos
   const ant = datos.periodo_anterior
   // Sin pedidos en el periodo anterior no hay variación: se dice para que el «—» no parezca un error.
+  // Si el periodo anterior cruza de año, las fechas llevan el año («18 nov 2024 – 17 nov 2025»).
+  const dia = ant && ant.desde.slice(0, 4) !== ant.hasta.slice(0, 4) ? fmt.diaAnio : fmt.dia
   const antes = (valor: string) => !ant ? undefined
-    : ant.pedidos ? `${fmt.dia(ant.desde)} – ${fmt.dia(ant.hasta)}: ${valor}`
-    : `Sin ventas del ${fmt.dia(ant.desde)} al ${fmt.dia(ant.hasta)} para comparar`
+    : ant.pedidos ? `${dia(ant.desde)} – ${dia(ant.hasta)}: ${valor}`
+    : `Sin ventas del ${dia(ant.desde)} al ${dia(ant.hasta)} para comparar`
   const dias = useMemo(() => {
     const porDia = new Map<string, Dia>()
     for (const r of datos.serie) {
